@@ -1,0 +1,2480 @@
+mod html5;
+
+import ( std.io, std.text )
+
+/**
+ * The tree construction stage of the WHATWG HTML parser: takes the tokens of an html_tokenizer and builds the
+ * html_document - every insertion mode of the standard ("in body", "in table", "in select", "in template" ...),
+ * the stack of open elements, the list of active formatting elements with the adoption agency algorithm, foster
+ * parenting of misplaced table content, implied end tags, the quirks mode decided by the doctype, foreign
+ * content (SVG and MathML with their attribute adjustments and integration points) and fragment parsing with a
+ * context element. The scripting flag is off: <noscript> content is parsed as elements, as in a browser with
+ * scripts disabled. A port of parse5's parser.
+ *
+ *     doc := html_tree_builder.parse("<!DOCTYPE html><p>Hi");
+ *     frag := html_tree_builder.parse_fragment("<td>x", new html_element("tr", html_namespace.html));
+ *
+ * `html5.parse` and `html5.parse_fragment` are the short way to these two. Parse errors are counted in the
+ * tokenizer and the builder (`error_count`), not reported one by one.
+ */
+class html_tree_builder : html_token_sink {
+    /* the insertion modes */
+    static const initial : _int64 = 0;
+    static const before_html : _int64 = 1;
+    static const before_head : _int64 = 2;
+    static const in_head : _int64 = 3;
+    static const in_head_noscript : _int64 = 4;
+    static const after_head : _int64 = 5;
+    static const in_body : _int64 = 6;
+    static const text : _int64 = 7;
+    static const in_table : _int64 = 8;
+    static const in_table_text : _int64 = 9;
+    static const in_caption : _int64 = 10;
+    static const in_column_group : _int64 = 11;
+    static const in_table_body : _int64 = 12;
+    static const in_row : _int64 = 13;
+    static const in_cell : _int64 = 14;
+    static const in_select : _int64 = 15;
+    static const in_select_in_table : _int64 = 16;
+    static const in_template : _int64 = 17;
+    static const after_body : _int64 = 18;
+    static const in_frameset : _int64 = 19;
+    static const after_frameset : _int64 = 20;
+    static const after_after_body : _int64 = 21;
+    static const after_after_frameset : _int64 = 22;
+
+    /** the document being built */
+    document : html_document = new html_document();
+    /** the tokenizer feeding this builder */
+    excuse tokenizer : html_tokenizer;
+    /** the context element of fragment parsing, or null */
+    fragment_context : html_element? = null;
+    /** parse errors the tree builder itself noticed */
+    error_count : _int64 = 0;
+
+    private mode : _int64 = 0;
+    private original_mode : _int64 = 0;
+    private head_element : html_element? = null;
+    private form_element : html_element? = null;
+    private open : html_open_elements = new html_open_elements();
+    private formatting : html_formatting_list = new html_formatting_list();
+    /** the current node is not an HTML element (an integration point counts as not HTML here) */
+    private current_not_in_html : bool = false;
+    /** the adjusted current node is a foreign element and not an integration point */
+    private in_foreign_node : bool = false;
+    private template_modes : list<_int64> = new list<_int64>();
+    private pending_table_chars : list<html_token> = new list<html_token>();
+    private has_non_whitespace_pending : bool = false;
+    private frameset_ok : bool = true;
+    private skip_next_newline : bool = false;
+    private foster_parenting : bool = false;
+    private stopped : bool = false;
+
+    /* text waiting to become a text node: its characters and where they go */
+    private pending_text : char_buffer = new char_buffer(1024);
+    private pending_parent : html_node? = null;
+    private pending_before : html_node? = null;
+
+    private static const adoption_outer_loops : _int64 = 8;
+    private static const adoption_inner_loops : _int64 = 3;
+
+    /** a builder for `source`, for a whole document (context null) or a fragment inside `context` */
+    html_tree_builder(source: string, context: html_element?) {
+        fragment_context = context;
+        tokenizer = new html_tokenizer(source, self);
+        if(context != null) {
+            if(context!!.tag == html_tags.template && context!!.namespace == html_namespace.html) {
+                template_modes.add(in_template);
+            }
+            init_tokenizer_for_fragment();
+            update_context_modes();
+            insert_fake_root();
+            reset_insertion_mode();
+            find_form_in_fragment_context();
+        }
+    }
+
+    /** the document of `source` */
+    static def parse(source: string) : html_document {
+        builder := new html_tree_builder(source, null);
+        builder.run();
+        return builder.document;
+    }
+
+    /** the nodes of `source` parsed as the content of `context` (the HTML fragment parsing algorithm) */
+    static def parse_fragment(source: string, context: html_element) : html_fragment {
+        builder := new html_tree_builder(source, context);
+        builder.run();
+        fragment := new html_fragment();
+        root := builder.document.root();
+        if(root != null) {
+            kids := new list<html_node>();
+            foreach(n in root!!.child_nodes) {
+                kids.add(n);
+            }
+            foreach(n in kids) {
+                fragment.append(n);
+            }
+        }
+        return fragment;
+    }
+
+    /** tokenize and build until the end of the input */
+    def run() {
+        tokenizer.run();
+        flush_pending_text();
+    }
+
+    private def error() {
+        error_count++;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* the context: what the current node is                               */
+    /* ------------------------------------------------------------------ */
+
+    /** the node the standard calls the adjusted current node: the context element while only the root is open */
+    private def adjusted_current() : html_element? {
+        if(open.size() <= 1 && fragment_context != null) {
+            return fragment_context;
+        }
+        return open.current();
+    }
+
+    /** recompute `current_not_in_html` and the tokenizer's CDATA flag after the stack changed */
+    private def update_context_modes() {
+        node := adjusted_current();
+        if(node == null) {
+            current_not_in_html = false;
+            in_foreign_node = false;
+        } else {
+            e := node!!;
+            is_html : bool = e.namespace == html_namespace.html;
+            current_not_in_html = !is_html;
+            in_foreign_node = !is_html && !is_integration_point(e, 0);
+        }
+        tokenizer.allow_cdata = in_foreign_node;
+    }
+
+    private def push(element: html_element) {
+        open.push(element);
+        update_context_modes();
+    }
+
+    private def pop() {
+        open.pop();
+        update_context_modes();
+    }
+
+    private def shorten_to(count: _int64) {
+        open.shorten_to(count);
+        update_context_modes();
+    }
+
+    private def pop_until_tag_popped(tag: _int64) {
+        open.pop_until_tag_popped(tag);
+        update_context_modes();
+    }
+
+    private def remove_from_stack(element: html_element) {
+        open.remove(element);
+        update_context_modes();
+    }
+
+    private def switch_to_text_parsing(token: html_token, tokenizer_state: _int64) {
+        insert_element(token, html_namespace.html);
+        tokenizer.state = tokenizer_state;
+        original_mode = mode;
+        mode = text;
+    }
+
+    private def init_tokenizer_for_fragment() {
+        context := fragment_context!!;
+        if(context.namespace != html_namespace.html) {
+            return;
+        }
+        t : _int64 = context.tag;
+        if(t == html_tags.title || t == html_tags.textarea) {
+            tokenizer.state = html_tokenizer.rcdata;
+        } else if(t == html_tags.style || t == html_tags.xmp || t == html_tags.iframe || t == html_tags.noembed || t == html_tags.noframes) {
+            tokenizer.state = html_tokenizer.rawtext;
+        } else if(t == html_tags.script) {
+            tokenizer.state = html_tokenizer.script_data;
+        } else if(t == html_tags.plaintext) {
+            tokenizer.state = html_tokenizer.plaintext;
+        }
+    }
+
+    private def find_form_in_fragment_context() {
+        node : html_node? = fragment_context;
+        while(node != null) {
+            if(node!! is html_element) {
+                e := node!! as html_element;
+                if(e.tag == html_tags.form && e.namespace == html_namespace.html) {
+                    form_element = e;
+                    return;
+                }
+            }
+            node = node!!.parent_node;
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* building the tree                                                   */
+    /* ------------------------------------------------------------------ */
+
+    private def set_document_type(token: html_token) {
+        name : string = token.name;
+        public_id : string = token.public_id ?: "";
+        system_id : string = token.system_id ?: "";
+        document.append(new html_doctype(name, public_id, system_id));
+    }
+
+    /** the parent a new node goes into, and the node it goes before (null: at the end) - the foster parent when table content is misplaced */
+    private def insertion_parent() : html_node {
+        if(foster_parenting && html_tags.causes_foster_parenting(open.current_tag())) {
+            return foster_location_parent();
+        }
+        return current_template_content_or_node();
+    }
+
+    private def insertion_before() : html_node? {
+        if(foster_parenting && html_tags.causes_foster_parenting(open.current_tag())) {
+            return foster_location_before();
+        }
+        return null;
+    }
+
+    /** the current node, or the content fragment when it is a template */
+    private def current_template_content_or_node() : html_node {
+        c := open.current();
+        if(c == null) {
+            return document;
+        }
+        if(c!!.tag == html_tags.template && c!!.namespace == html_namespace.html && c!!.template_content != null) {
+            return c!!.template_content!!;
+        }
+        return c!!;
+    }
+
+    private def create_element(name: string, ns: _int64, attributes: list<html_attribute>) : html_element {
+        flush_pending_text();
+        return new html_element(name, ns, attributes);
+    }
+
+    private def attach(element: html_element, parent: html_node, before: html_node?) {
+        if(before != null) {
+            parent.insert_before(element, before!!);
+        } else {
+            parent.append(element);
+        }
+    }
+
+    /** a self-closing element: added to the tree, not to the stack */
+    private def append_element(token: html_token, ns: _int64) {
+        parent := insertion_parent();
+        before := insertion_before();
+        element := create_element(token.name, ns, token.attributes);
+        attach(element, parent, before);
+    }
+
+    private def insert_element(token: html_token, ns: _int64) {
+        parent := insertion_parent();
+        before := insertion_before();
+        element := create_element(token.name, ns, token.attributes);
+        attach(element, parent, before);
+        push(element);
+    }
+
+    private def insert_fake_element(name: string) {
+        parent := insertion_parent();
+        before := insertion_before();
+        element := create_element(name, html_namespace.html, new list<html_attribute>());
+        attach(element, parent, before);
+        push(element);
+    }
+
+    private def insert_template(token: html_token) {
+        parent := insertion_parent();
+        before := insertion_before();
+        element := create_element(token.name, html_namespace.html, token.attributes);
+        element.template_content = new html_fragment();
+        attach(element, parent, before);
+        push(element);
+    }
+
+    private def insert_fake_root() {
+        element := create_element("html", html_namespace.html, new list<html_attribute>());
+        document.append(element);
+        push(element);
+    }
+
+    private def append_comment_to(token: html_token, parent: html_node) {
+        flush_pending_text();
+        parent.append(new html_comment(token.data));
+    }
+
+    private def insert_characters(token: html_token) {
+        if(token.data.size() == 0) {
+            return;
+        }
+        parent := insertion_parent();
+        before := insertion_before();
+        if(pending_text.length() > 0
+                && ((pending_parent!! as object) != (parent as object) || (pending_before as object) != (before as object))) {
+            flush_pending_text();
+        }
+        if((parent as object) == (document as object)) {
+            return;
+        }
+        if(before != null && (before!!.parent_node as object) != (parent as object)) {
+            return;
+        }
+        pending_parent = parent;
+        pending_before = before;
+        pending_text.append(token.data);
+    }
+
+    /** the characters waiting become a text node (joined to the text node before the place, if there is one) */
+    private def flush_pending_text() {
+        if(pending_text.length() == 0) {
+            return;
+        }
+        chars := pending_text.build();
+        pending_text.clear();
+        parent := pending_parent!!;
+        before := pending_before;
+        pending_parent = null;
+        pending_before = null;
+        previous : html_node? = null;
+        if(before != null) {
+            idx : _int64 = before!!.index();
+            if(idx > 0) {
+                previous = parent.child_nodes.at(idx - 1);
+            }
+        } else {
+            previous = parent.last_child();
+        }
+        if(previous != null && previous!! is html_text) {
+            t := previous!! as html_text;
+            t.data = t.data + chars;
+            return;
+        }
+        if(before != null) {
+            parent.insert_before(new html_text(chars), before!!);
+        } else {
+            parent.append(new html_text(chars));
+        }
+    }
+
+    /** every child of `donor` moves to the end of `recipient` */
+    private def adopt_nodes(donor: html_node, recipient: html_node) {
+        kids := new list<html_node>();
+        foreach(n in donor.child_nodes) {
+            kids.add(n);
+        }
+        foreach(n in kids) {
+            recipient.append(n);
+        }
+    }
+
+    /** attributes of `token` the element does not have yet are added (the html and body start tags seen twice) */
+    private def adopt_attributes(element: html_element, attributes: list<html_attribute>) {
+        foreach(a in attributes) {
+            if(!element.has_attribute(a.name)) {
+                element.attributes.add(a);
+            }
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* integration points and foreign content                              */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * True when `element` is an integration point: an HTML one (svg foreignObject / desc / title, or a MathML
+     * annotation-xml whose encoding is text/html or application/xhtml+xml) when `foreign_ns` is 0 or html, a MathML
+     * text one (mi mo mn ms mtext) when `foreign_ns` is 0 or mathml.
+     */
+    private static def is_integration_point(element: html_element, foreign_ns: _int64) : bool {
+        t : _int64 = element.tag;
+        ns : _int64 = element.namespace;
+        if(foreign_ns == 0 || foreign_ns == html_namespace.html) {
+            if(ns == html_namespace.mathml && t == html_tags.annotation_xml) {
+                encoding := element.attribute("encoding");
+                if(encoding != null) {
+                    value := io_strings.to_lower(encoding!!);
+                    if(value == "text/html" || value == "application/xhtml+xml") {
+                        return true;
+                    }
+                }
+            }
+            if(ns == html_namespace.svg && (t == html_tags.foreign_object || t == html_tags.desc || t == html_tags.title)) {
+                return true;
+            }
+        }
+        if(foreign_ns == 0 || foreign_ns == html_namespace.mathml) {
+            if(ns == html_namespace.mathml && (t == html_tags.mi || t == html_tags.mo || t == html_tags.mn || t == html_tags.ms || t == html_tags.mtext)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private def should_process_start_tag_in_foreign_content(token: html_token) : bool {
+        if(!current_not_in_html) {
+            return false;
+        }
+        current := adjusted_current()!!;
+        if(html_tags.id_of(token.name) == html_tags.svg && current.tag_name == "annotation-xml" && current.namespace == html_namespace.mathml) {
+            return false;
+        }
+        if(in_foreign_node) {
+            return true;
+        }
+        t : _int64 = html_tags.id_of(token.name);
+        return (t == html_tags.mglyph || t == html_tags.malignmark) && !is_integration_point(current, html_namespace.html);
+    }
+
+    private static def causes_exit(token: html_token) : bool {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.font) {
+            foreach(a in token.attributes) {
+                if(a.name == "color" || a.name == "size" || a.name == "face") {
+                    return true;
+                }
+            }
+            return false;
+        }
+        when(t) {
+            html_tags.b, html_tags.big, html_tags.blockquote, html_tags.body, html_tags.br, html_tags.center, html_tags.code,
+            html_tags.dd, html_tags.div, html_tags.dl, html_tags.dt, html_tags.em, html_tags.embed, html_tags.h1, html_tags.h2,
+            html_tags.h3, html_tags.h4, html_tags.h5, html_tags.h6, html_tags.head, html_tags.hr, html_tags.i, html_tags.img,
+            html_tags.li, html_tags.listing, html_tags.menu, html_tags.meta, html_tags.nobr, html_tags.ol, html_tags.p,
+            html_tags.pre, html_tags.ruby, html_tags.s, html_tags.small, html_tags.span, html_tags.strong, html_tags.strike,
+            html_tags.sub, html_tags.sup, html_tags.table, html_tags.tt, html_tags.u, html_tags.ul, html_tags.var -> {
+                return true;
+            }
+            else -> { return false; }
+        }
+    }
+
+    private static svg_attribute_names : hash_map<string, string>? = null;
+    private static svg_tag_names : hash_map<string, string>? = null;
+
+    private static def svg_tables() {
+        if(svg_attribute_names != null) {
+            return;
+        }
+        attrs := new string[] { "attributeName", "attributeType", "baseFrequency", "baseProfile", "calcMode", "clipPathUnits",
+            "diffuseConstant", "edgeMode", "filterUnits", "glyphRef", "gradientTransform", "gradientUnits", "kernelMatrix",
+            "kernelUnitLength", "keyPoints", "keySplines", "keyTimes", "lengthAdjust", "limitingConeAngle", "markerHeight",
+            "markerUnits", "markerWidth", "maskContentUnits", "maskUnits", "numOctaves", "pathLength", "patternContentUnits",
+            "patternTransform", "patternUnits", "pointsAtX", "pointsAtY", "pointsAtZ", "preserveAlpha", "preserveAspectRatio",
+            "primitiveUnits", "refX", "refY", "repeatCount", "repeatDur", "requiredExtensions", "requiredFeatures",
+            "specularConstant", "specularExponent", "spreadMethod", "startOffset", "stdDeviation", "stitchTiles",
+            "surfaceScale", "systemLanguage", "tableValues", "targetX", "targetY", "textLength", "viewBox", "viewTarget",
+            "xChannelSelector", "yChannelSelector", "zoomAndPan" };
+        a := new hash_map<string, string>();
+        foreach(name in attrs) {
+            a.put(io_strings.to_lower(name), name);
+        }
+        tags := new string[] { "altGlyph", "altGlyphDef", "altGlyphItem", "animateColor", "animateMotion", "animateTransform",
+            "clipPath", "feBlend", "feColorMatrix", "feComponentTransfer", "feComposite", "feConvolveMatrix",
+            "feDiffuseLighting", "feDisplacementMap", "feDistantLight", "feFlood", "feFuncA", "feFuncB", "feFuncG", "feFuncR",
+            "feGaussianBlur", "feImage", "feMerge", "feMergeNode", "feMorphology", "feOffset", "fePointLight",
+            "feSpecularLighting", "feSpotLight", "feTile", "feTurbulence", "foreignObject", "glyphRef", "linearGradient",
+            "radialGradient", "textPath" };
+        t := new hash_map<string, string>();
+        foreach(name in tags) {
+            t.put(io_strings.to_lower(name), name);
+        }
+        svg_tag_names = t;
+        svg_attribute_names = a;
+    }
+
+    private static def adjust_mathml_attributes(token: html_token) {
+        foreach(a in token.attributes) {
+            if(a.name == "definitionurl") {
+                a.name = "definitionURL";
+                return;
+            }
+        }
+    }
+
+    private static def adjust_svg_attributes(token: html_token) {
+        svg_tables();
+        foreach(a in token.attributes) {
+            adjusted := svg_attribute_names!!.at(a.name);
+            if(adjusted != null) {
+                a.name = adjusted!!;
+            }
+        }
+    }
+
+    private static def adjust_xml_attributes(token: html_token) {
+        foreach(a in token.attributes) {
+            name := a.name;
+            if(name == "xlink:actuate" || name == "xlink:arcrole" || name == "xlink:href" || name == "xlink:role"
+                    || name == "xlink:show" || name == "xlink:title" || name == "xlink:type") {
+                a.prefix = "xlink";
+                a.name = name.substring(6, name.size());
+                a.namespace = html_namespace.xlink;
+            } else if(name == "xml:lang" || name == "xml:space") {
+                a.prefix = "xml";
+                a.name = name.substring(4, name.size());
+                a.namespace = html_namespace.xml;
+            } else if(name == "xmlns") {
+                a.prefix = "";
+                a.namespace = html_namespace.xmlns;
+            } else if(name == "xmlns:xlink") {
+                a.prefix = "xmlns";
+                a.name = "xlink";
+                a.namespace = html_namespace.xmlns;
+            }
+        }
+    }
+
+    private static def adjust_svg_tag_name(token: html_token) {
+        svg_tables();
+        adjusted := svg_tag_names!!.at(token.name);
+        if(adjusted != null) {
+            token.name = adjusted!!;
+        }
+    }
+
+    /** the SVG spelling of a lower-case tag name, or null */
+    private static def svg_tag_name_of(name: string) : string? {
+        svg_tables();
+        return svg_tag_names!!.at(name);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* active formatting elements                                          */
+    /* ------------------------------------------------------------------ */
+
+    private def reconstruct_active_formatting_elements() {
+        after := formatting.entries_after_last_marker();
+        // the newest entries whose elements are not open are reopened, oldest first
+        start : _int64 = after.size();
+        while(start > 0 && !open.contains(after.at(start - 1).element!!)) {
+            start--;
+        }
+        for(k : _int64 = start; k < after.size(); k++) {
+            entry := after.at(k);
+            insert_element(entry.token!!, entry.element!!.namespace);
+            formatting.replace_element(entry, open.current()!!);
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* closing                                                             */
+    /* ------------------------------------------------------------------ */
+
+    private def close_table_cell() {
+        open.generate_implied_end_tags();
+        open.pop_until_table_cell_popped();
+        update_context_modes();
+        formatting.clear_to_last_marker();
+        mode = in_row;
+    }
+
+    private def close_p_element() {
+        open.generate_implied_end_tags_except(html_tags.p);
+        pop_until_tag_popped(html_tags.p);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* the insertion mode                                                  */
+    /* ------------------------------------------------------------------ */
+
+    private def reset_insertion_mode() {
+        selecting := new _int64[] { html_tags.tr, html_tags.tbody, html_tags.thead, html_tags.tfoot, html_tags.caption,
+            html_tags.colgroup, html_tags.table, html_tags.frameset, html_tags.select, html_tags.template, html_tags.td,
+            html_tags.th, html_tags.head, html_tags.body, html_tags.html };
+        i : _int64 = open.index_of_topmost_of(selecting);
+        node : html_element? = null;
+        if(i == 0 && fragment_context != null) {
+            node = fragment_context;
+        } else if(i >= 0) {
+            node = open.at(i);
+        }
+        if(node != null && node!!.namespace == html_namespace.html) {
+            t : _int64 = node!!.tag;
+            if(t == html_tags.tr) { mode = in_row; return; }
+            if(t == html_tags.tbody || t == html_tags.thead || t == html_tags.tfoot) { mode = in_table_body; return; }
+            if(t == html_tags.caption) { mode = in_caption; return; }
+            if(t == html_tags.colgroup) { mode = in_column_group; return; }
+            if(t == html_tags.table) { mode = in_table; return; }
+            if(t == html_tags.body) { mode = in_body; return; }
+            if(t == html_tags.frameset) { mode = in_frameset; return; }
+            if(t == html_tags.select) { reset_insertion_mode_for_select(i); return; }
+            if(t == html_tags.template) { mode = template_modes.last(); return; }
+            if(t == html_tags.html) {
+                if(head_element != null) { mode = after_head; } else { mode = before_head; }
+                return;
+            }
+            if((t == html_tags.td || t == html_tags.th) && i > 0) { mode = in_cell; return; }
+            if(t == html_tags.head && i > 0) { mode = in_head; return; }
+        }
+        mode = in_body;
+    }
+
+    private def reset_insertion_mode_for_select(select_idx: _int64) {
+        if(select_idx > 0) {
+            table_idx : _int64 = open.index_of_topmost(html_tags.table);
+            if(table_idx > 0 && table_idx > open.index_of_topmost(html_tags.template)) {
+                mode = in_select_in_table;
+                return;
+            }
+        }
+        mode = in_select;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* foster parenting                                                    */
+    /* ------------------------------------------------------------------ */
+
+    private def foster_location_parent() : html_node {
+        table_idx : _int64 = open.index_of_topmost(html_tags.table);
+        template_idx : _int64 = open.index_of_topmost(html_tags.template);
+        if(template_idx > table_idx) {
+            return open.at(template_idx).template_content!!;
+        }
+        if(table_idx >= 0) {
+            table := open.at(table_idx);
+            parent := table.parent_node;
+            if(parent != null) {
+                return parent!!;
+            }
+            return open.at(table_idx - 1);
+        }
+        return open.at(0);
+    }
+
+    private def foster_location_before() : html_node? {
+        table_idx : _int64 = open.index_of_topmost(html_tags.table);
+        template_idx : _int64 = open.index_of_topmost(html_tags.template);
+        if(template_idx > table_idx) {
+            return null;
+        }
+        if(table_idx >= 0) {
+            table := open.at(table_idx);
+            if(table.parent_node != null) {
+                return table;
+            }
+        }
+        return null;
+    }
+
+    private def foster_parent_element(element: html_element) {
+        parent := foster_location_parent();
+        before := foster_location_before();
+        attach(element, parent, before);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* tokens arrive                                                       */
+    /* ------------------------------------------------------------------ */
+
+    override def on_token(token: html_token) {
+        if(stopped) {
+            return;
+        }
+        k : _int64 = token.kind;
+        if(k == html_token.characters) {
+            on_characters(token);
+        } else if(k == html_token.whitespace) {
+            on_whitespace(token);
+        } else if(k == html_token.null_characters) {
+            on_null_characters(token);
+        } else if(k == html_token.start_tag) {
+            on_start_tag(token);
+        } else if(k == html_token.end_tag) {
+            on_end_tag(token);
+        } else if(k == html_token.comment) {
+            on_comment(token);
+        } else if(k == html_token.doctype) {
+            on_doctype(token);
+        } else {
+            on_eof(token);
+        }
+    }
+
+    /** a token processed again, in a new mode */
+    private def process_token(token: html_token) {
+        k : _int64 = token.kind;
+        if(k == html_token.characters) {
+            on_characters(token);
+        } else if(k == html_token.whitespace) {
+            on_whitespace(token);
+        } else if(k == html_token.null_characters) {
+            on_null_characters(token);
+        } else if(k == html_token.start_tag) {
+            process_start_tag(token);
+        } else if(k == html_token.end_tag) {
+            on_end_tag(token);
+        } else if(k == html_token.comment) {
+            on_comment(token);
+        } else if(k == html_token.doctype) {
+            on_doctype(token);
+        } else {
+            on_eof(token);
+        }
+    }
+
+    private def on_characters(token: html_token) {
+        skip_next_newline = false;
+        if(in_foreign_node) {
+            insert_characters(token);
+            frameset_ok = false;
+            return;
+        }
+        m : _int64 = mode;
+        if(m == initial) { token_in_initial_mode(token); }
+        else if(m == before_html) { token_before_html(token); }
+        else if(m == before_head) { token_before_head(token); }
+        else if(m == in_head) { token_in_head(token); }
+        else if(m == in_head_noscript) { token_in_head_noscript(token); }
+        else if(m == after_head) { token_after_head(token); }
+        else if(m == in_body || m == in_caption || m == in_cell || m == in_template) { character_in_body(token); }
+        else if(m == text || m == in_select || m == in_select_in_table) { insert_characters(token); }
+        else if(m == in_table || m == in_table_body || m == in_row) { character_in_table(token); }
+        else if(m == in_table_text) { character_in_table_text(token); }
+        else if(m == in_column_group) { token_in_column_group(token); }
+        else if(m == after_body) { token_after_body(token); }
+        else if(m == after_after_body) { token_after_after_body(token); }
+    }
+
+    private def on_null_characters(token: html_token) {
+        skip_next_newline = false;
+        if(in_foreign_node) {
+            out := new char_buffer(token.data.size() * 3);
+            for(k : _int64 = 0; k < token.data.size(); k++) {
+                out.append("�");
+            }
+            token.data = out.build();
+            insert_characters(token);
+            return;
+        }
+        m : _int64 = mode;
+        if(m == initial) { token_in_initial_mode(token); }
+        else if(m == before_html) { token_before_html(token); }
+        else if(m == before_head) { token_before_head(token); }
+        else if(m == in_head) { token_in_head(token); }
+        else if(m == in_head_noscript) { token_in_head_noscript(token); }
+        else if(m == after_head) { token_after_head(token); }
+        else if(m == text) { insert_characters(token); }
+        else if(m == in_table || m == in_table_body || m == in_row) { character_in_table(token); }
+        else if(m == in_column_group) { token_in_column_group(token); }
+        else if(m == after_body) { token_after_body(token); }
+        else if(m == after_after_body) { token_after_after_body(token); }
+    }
+
+    private def on_whitespace(token: html_token) {
+        if(skip_next_newline) {
+            skip_next_newline = false;
+            if(token.data.data[0] == 10) {
+                if(token.data.size() == 1) {
+                    return;
+                }
+                token.data = token.data.substring(1, token.data.size());
+            }
+        }
+        if(in_foreign_node) {
+            insert_characters(token);
+            return;
+        }
+        m : _int64 = mode;
+        if(m == in_head || m == in_head_noscript || m == after_head || m == text || m == in_column_group
+                || m == in_select || m == in_select_in_table || m == in_frameset || m == after_frameset) {
+            insert_characters(token);
+        } else if(m == in_body || m == in_caption || m == in_cell || m == in_template || m == after_body
+                || m == after_after_body || m == after_after_frameset) {
+            whitespace_in_body(token);
+        } else if(m == in_table || m == in_table_body || m == in_row) {
+            character_in_table(token);
+        } else if(m == in_table_text) {
+            pending_table_chars.add(token);
+        }
+    }
+
+    private def on_comment(token: html_token) {
+        flush_pending_text();
+        skip_next_newline = false;
+        if(current_not_in_html) {
+            append_comment(token);
+            return;
+        }
+        m : _int64 = mode;
+        if(m == in_table_text) {
+            token_in_table_text(token);
+        } else if(m == after_body) {
+            append_comment_to(token, open.at(0));
+        } else if(m == after_after_body || m == after_after_frameset) {
+            append_comment_to(token, document);
+        } else if(m != text) {
+            append_comment(token);
+        }
+    }
+
+    private def on_doctype(token: html_token) {
+        flush_pending_text();
+        skip_next_newline = false;
+        if(mode == initial) {
+            doctype_in_initial_mode(token);
+        } else if(mode == in_table_text) {
+            token_in_table_text(token);
+        } else if(mode == before_head || mode == in_head || mode == in_head_noscript || mode == after_head) {
+            error();
+        }
+    }
+
+    private def on_start_tag(token: html_token) {
+        flush_pending_text();
+        skip_next_newline = false;
+        process_start_tag(token);
+        if(token.self_closing && !token.self_closing_acknowledged) {
+            error();
+        }
+    }
+
+    private def process_start_tag(token: html_token) {
+        if(should_process_start_tag_in_foreign_content(token)) {
+            start_tag_in_foreign_content(token);
+        } else {
+            start_tag_outside_foreign_content(token);
+        }
+    }
+
+    private def start_tag_outside_foreign_content(token: html_token) {
+        m : _int64 = mode;
+        if(m == in_body) { start_tag_in_body(token); }
+        else if(m == initial) { token_in_initial_mode(token); }
+        else if(m == before_html) { start_tag_before_html(token); }
+        else if(m == before_head) { start_tag_before_head(token); }
+        else if(m == in_head) { start_tag_in_head(token); }
+        else if(m == in_head_noscript) { start_tag_in_head_noscript(token); }
+        else if(m == after_head) { start_tag_after_head(token); }
+        else if(m == in_table) { start_tag_in_table(token); }
+        else if(m == in_table_text) { token_in_table_text(token); }
+        else if(m == in_caption) { start_tag_in_caption(token); }
+        else if(m == in_column_group) { start_tag_in_column_group(token); }
+        else if(m == in_table_body) { start_tag_in_table_body(token); }
+        else if(m == in_row) { start_tag_in_row(token); }
+        else if(m == in_cell) { start_tag_in_cell(token); }
+        else if(m == in_select) { start_tag_in_select(token); }
+        else if(m == in_select_in_table) { start_tag_in_select_in_table(token); }
+        else if(m == in_template) { start_tag_in_template(token); }
+        else if(m == after_body) { start_tag_after_body(token); }
+        else if(m == in_frameset) { start_tag_in_frameset(token); }
+        else if(m == after_frameset) { start_tag_after_frameset(token); }
+        else if(m == after_after_body) { start_tag_after_after_body(token); }
+        else if(m == after_after_frameset) { start_tag_after_after_frameset(token); }
+    }
+
+    private def on_end_tag(token: html_token) {
+        flush_pending_text();
+        skip_next_newline = false;
+        if(current_not_in_html) {
+            end_tag_in_foreign_content(token);
+        } else {
+            end_tag_outside_foreign_content(token);
+        }
+    }
+
+    private def end_tag_outside_foreign_content(token: html_token) {
+        m : _int64 = mode;
+        if(m == in_body) { end_tag_in_body(token); }
+        else if(m == initial) { token_in_initial_mode(token); }
+        else if(m == before_html) { end_tag_before_html(token); }
+        else if(m == before_head) { end_tag_before_head(token); }
+        else if(m == in_head) { end_tag_in_head(token); }
+        else if(m == in_head_noscript) { end_tag_in_head_noscript(token); }
+        else if(m == after_head) { end_tag_after_head(token); }
+        else if(m == text) { end_tag_in_text(token); }
+        else if(m == in_table) { end_tag_in_table(token); }
+        else if(m == in_table_text) { token_in_table_text(token); }
+        else if(m == in_caption) { end_tag_in_caption(token); }
+        else if(m == in_column_group) { end_tag_in_column_group(token); }
+        else if(m == in_table_body) { end_tag_in_table_body(token); }
+        else if(m == in_row) { end_tag_in_row(token); }
+        else if(m == in_cell) { end_tag_in_cell(token); }
+        else if(m == in_select) { end_tag_in_select(token); }
+        else if(m == in_select_in_table) { end_tag_in_select_in_table(token); }
+        else if(m == in_template) { end_tag_in_template(token); }
+        else if(m == after_body) { end_tag_after_body(token); }
+        else if(m == in_frameset) { end_tag_in_frameset(token); }
+        else if(m == after_frameset) { end_tag_after_frameset(token); }
+        else if(m == after_after_body) { token_after_after_body(token); }
+    }
+
+    private def on_eof(token: html_token) {
+        flush_pending_text();
+        m : _int64 = mode;
+        if(m == initial) { token_in_initial_mode(token); }
+        else if(m == before_html) { token_before_html(token); }
+        else if(m == before_head) { token_before_head(token); }
+        else if(m == in_head) { token_in_head(token); }
+        else if(m == in_head_noscript) { token_in_head_noscript(token); }
+        else if(m == after_head) { token_after_head(token); }
+        else if(m == in_body || m == in_table || m == in_caption || m == in_column_group || m == in_table_body
+                || m == in_row || m == in_cell || m == in_select || m == in_select_in_table) { eof_in_body(token); }
+        else if(m == text) { eof_in_text(token); }
+        else if(m == in_table_text) { token_in_table_text(token); }
+        else if(m == in_template) { eof_in_template(token); }
+        else { stop_parsing(); }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* the adoption agency algorithm                                       */
+    /* ------------------------------------------------------------------ */
+
+    private def aa_obtain_formatting_element_entry(token: html_token) : html_formatting_entry? {
+        entry := formatting.entry_in_scope_with_name(token.name);
+        if(entry != null) {
+            if(!open.contains(entry!!.element!!)) {
+                formatting.remove_entry(entry!!);
+                return null;
+            }
+            if(!open.has_element_in_scope(html_tags.id_of(token.name), entry!!.element!!)) {
+                return null;
+            }
+            return entry;
+        }
+        generic_end_tag_in_body(token);
+        return null;
+    }
+
+    private def aa_obtain_furthest_block(entry: html_formatting_entry) : _int64 {
+        formatting_idx : _int64 = open.index_of(entry.element!!);
+        for(idx : _int64 = formatting_idx + 1; idx < open.size(); idx++) {
+            e := open.at(idx);
+            if(html_tags.is_special(e.tag, e.namespace)) {
+                return idx;
+            }
+        }
+        shorten_to(formatting_idx);
+        formatting.remove_entry(entry);
+        return 0 - 1;
+    }
+
+    private def aa_inner_loop(furthest_block_idx: _int64, formatting_element: html_element) : html_element {
+        furthest_block := open.at(furthest_block_idx);
+        last_element := furthest_block;
+        idx : _int64 = furthest_block_idx - 1;
+        i : _int64 = 0;
+        while((open.at(idx) as object) != (formatting_element as object)) {
+            element := open.at(idx);
+            next_idx : _int64 = idx - 1;
+            entry := formatting.entry_of(element);
+            overflow : bool = entry != null && i >= adoption_inner_loops;
+            if(entry == null || overflow) {
+                if(overflow) {
+                    formatting.remove_entry(entry!!);
+                }
+                open.remove_at(idx);
+            } else {
+                element = aa_recreate_element_from_entry(entry!!);
+                if((last_element as object) == (furthest_block as object)) {
+                    formatting.bookmark = entry;
+                }
+                element.append(last_element);
+                last_element = element;
+            }
+            i++;
+            idx = next_idx;
+        }
+        return last_element;
+    }
+
+    private def aa_recreate_element_from_entry(entry: html_formatting_entry) : html_element {
+        old := entry.element!!;
+        token := entry.token!!;
+        fresh := create_element(token.name, old.namespace, token.attributes);
+        open.replace(old, fresh);
+        formatting.replace_element(entry, fresh);
+        return fresh;
+    }
+
+    private def aa_insert_last_node_in_common_ancestor(common_ancestor: html_element, last_element: html_element) {
+        if(html_tags.causes_foster_parenting(common_ancestor.tag) && common_ancestor.namespace == html_namespace.html) {
+            foster_parent_element(last_element);
+        } else {
+            target : html_node = common_ancestor;
+            if(common_ancestor.tag == html_tags.template && common_ancestor.namespace == html_namespace.html
+                    && common_ancestor.template_content != null) {
+                target = common_ancestor.template_content!!;
+            }
+            target.append(last_element);
+        }
+    }
+
+    private def aa_replace_formatting_element(furthest_block: html_element, entry: html_formatting_entry) {
+        token := entry.token!!;
+        fresh := create_element(token.name, entry.element!!.namespace, token.attributes);
+        adopt_nodes(furthest_block, fresh);
+        furthest_block.append(fresh);
+        formatting.insert_after_bookmark(fresh, token);
+        formatting.remove_entry(entry);
+        formatting_idx : _int64 = open.index_of(entry.element!!);
+        furthest_block_idx : _int64 = open.index_of(furthest_block);
+        open.replace_formatting_element(formatting_idx, furthest_block_idx, fresh);
+        update_context_modes();
+    }
+
+    private def call_adoption_agency(token: html_token) {
+        current := open.current();
+        tag : _int64 = html_tags.id_of(token.name);
+        if(current != null && current!!.tag == tag && current!!.namespace == html_namespace.html
+                && formatting.entry_of(current!!) == null) {
+            pop();
+            return;
+        }
+        for(i : _int64 = 0; i < adoption_outer_loops; i++) {
+            entry := aa_obtain_formatting_element_entry(token);
+            if(entry == null) {
+                break;
+            }
+            furthest_block_idx : _int64 = aa_obtain_furthest_block(entry!!);
+            if(furthest_block_idx < 0) {
+                break;
+            }
+            furthest_block := open.at(furthest_block_idx);
+            formatting.bookmark = entry;
+            last_element := aa_inner_loop(furthest_block_idx, entry!!.element!!);
+            common_ancestor := open.common_ancestor(entry!!.element!!);
+            last_element.detach();
+            if(common_ancestor != null) {
+                aa_insert_last_node_in_common_ancestor(common_ancestor!!, last_element);
+            }
+            aa_replace_formatting_element(furthest_block, entry!!);
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* generic token handlers                                              */
+    /* ------------------------------------------------------------------ */
+
+    private def append_comment(token: html_token) {
+        append_comment_to(token, current_template_content_or_node());
+    }
+
+    private def stop_parsing() {
+        stopped = true;
+    }
+
+    // The "initial" insertion mode
+    private def doctype_in_initial_mode(token: html_token) {
+        set_document_type(token);
+        if(token.force_quirks) {
+            document.mode = "quirks";
+        } else {
+            document.mode = html_doctype_rules.document_mode(token);
+        }
+        if(!html_doctype_rules.is_conforming(token)) {
+            error();
+        }
+        mode = before_html;
+    }
+
+    private def token_in_initial_mode(token: html_token) {
+        error();
+        document.mode = "quirks";
+        mode = before_html;
+        process_token(token);
+    }
+
+    // The "before html" insertion mode
+    private def start_tag_before_html(token: html_token) {
+        if(token.name == "html") {
+            insert_element(token, html_namespace.html);
+            mode = before_head;
+        } else {
+            token_before_html(token);
+        }
+    }
+
+    private def end_tag_before_html(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.html || t == html_tags.head || t == html_tags.body || t == html_tags.br) {
+            token_before_html(token);
+        } else {
+            error();
+        }
+    }
+
+    private def token_before_html(token: html_token) {
+        insert_fake_root();
+        mode = before_head;
+        process_token(token);
+    }
+
+    // The "before head" insertion mode
+    private def start_tag_before_head(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.html) {
+            start_tag_in_body(token);
+        } else if(t == html_tags.head) {
+            insert_element(token, html_namespace.html);
+            head_element = open.current();
+            mode = in_head;
+        } else {
+            token_before_head(token);
+        }
+    }
+
+    private def end_tag_before_head(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.head || t == html_tags.body || t == html_tags.html || t == html_tags.br) {
+            token_before_head(token);
+        } else {
+            error();
+        }
+    }
+
+    private def token_before_head(token: html_token) {
+        insert_fake_element("head");
+        head_element = open.current();
+        mode = in_head;
+        process_token(token);
+    }
+
+    // The "in head" insertion mode
+    private def start_tag_in_head(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.html) {
+            start_tag_in_body(token);
+        } else if(t == html_tags.base_ || t == html_tags.basefont || t == html_tags.bgsound || t == html_tags.link || t == html_tags.meta) {
+            append_element(token, html_namespace.html);
+            token.self_closing_acknowledged = true;
+        } else if(t == html_tags.title) {
+            switch_to_text_parsing(token, html_tokenizer.rcdata);
+        } else if(t == html_tags.noscript) {
+            // scripting is off: noscript holds elements
+            insert_element(token, html_namespace.html);
+            mode = in_head_noscript;
+        } else if(t == html_tags.noframes || t == html_tags.style) {
+            switch_to_text_parsing(token, html_tokenizer.rawtext);
+        } else if(t == html_tags.script) {
+            switch_to_text_parsing(token, html_tokenizer.script_data);
+        } else if(t == html_tags.template) {
+            insert_template(token);
+            formatting.insert_marker();
+            frameset_ok = false;
+            mode = in_template;
+            template_modes.add(in_template);
+        } else if(t == html_tags.head) {
+            error();
+        } else {
+            token_in_head(token);
+        }
+    }
+
+    private def end_tag_in_head(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.head) {
+            pop();
+            mode = after_head;
+        } else if(t == html_tags.body || t == html_tags.br || t == html_tags.html) {
+            token_in_head(token);
+        } else if(t == html_tags.template) {
+            template_end_tag_in_head(token);
+        } else {
+            error();
+        }
+    }
+
+    private def template_end_tag_in_head(token: html_token) {
+        if(open.template_count > 0) {
+            open.generate_implied_end_tags_thoroughly();
+            if(open.current_tag() != html_tags.template) {
+                error();
+            }
+            pop_until_tag_popped(html_tags.template);
+            formatting.clear_to_last_marker();
+            if(template_modes.size() > 0) {
+                template_modes.pop_last();
+            }
+            reset_insertion_mode();
+        } else {
+            error();
+        }
+    }
+
+    private def token_in_head(token: html_token) {
+        pop();
+        mode = after_head;
+        process_token(token);
+    }
+
+    // The "in head noscript" insertion mode
+    private def start_tag_in_head_noscript(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.html) {
+            start_tag_in_body(token);
+        } else if(t == html_tags.basefont || t == html_tags.bgsound || t == html_tags.head || t == html_tags.link
+                || t == html_tags.meta || t == html_tags.noframes || t == html_tags.style) {
+            start_tag_in_head(token);
+        } else if(t == html_tags.noscript) {
+            error();
+        } else {
+            token_in_head_noscript(token);
+        }
+    }
+
+    private def end_tag_in_head_noscript(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.noscript) {
+            pop();
+            mode = in_head;
+        } else if(t == html_tags.br) {
+            token_in_head_noscript(token);
+        } else {
+            error();
+        }
+    }
+
+    private def token_in_head_noscript(token: html_token) {
+        error();
+        pop();
+        mode = in_head;
+        process_token(token);
+    }
+
+    // The "after head" insertion mode
+    private def start_tag_after_head(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.html) {
+            start_tag_in_body(token);
+        } else if(t == html_tags.body) {
+            insert_element(token, html_namespace.html);
+            frameset_ok = false;
+            mode = in_body;
+        } else if(t == html_tags.frameset) {
+            insert_element(token, html_namespace.html);
+            mode = in_frameset;
+        } else if(t == html_tags.base_ || t == html_tags.basefont || t == html_tags.bgsound || t == html_tags.link
+                || t == html_tags.meta || t == html_tags.noframes || t == html_tags.script || t == html_tags.style
+                || t == html_tags.template || t == html_tags.title) {
+            error();
+            push(head_element!!);
+            start_tag_in_head(token);
+            remove_from_stack(head_element!!);
+        } else if(t == html_tags.head) {
+            error();
+        } else {
+            token_after_head(token);
+        }
+    }
+
+    private def end_tag_after_head(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.body || t == html_tags.html || t == html_tags.br) {
+            token_after_head(token);
+        } else if(t == html_tags.template) {
+            template_end_tag_in_head(token);
+        } else {
+            error();
+        }
+    }
+
+    private def token_after_head(token: html_token) {
+        insert_fake_element("body");
+        mode = in_body;
+        mode_in_body(token);
+    }
+
+    // The "in body" insertion mode
+    private def mode_in_body(token: html_token) {
+        k : _int64 = token.kind;
+        if(k == html_token.characters) {
+            character_in_body(token);
+        } else if(k == html_token.whitespace) {
+            whitespace_in_body(token);
+        } else if(k == html_token.comment) {
+            append_comment(token);
+        } else if(k == html_token.start_tag) {
+            start_tag_in_body(token);
+        } else if(k == html_token.end_tag) {
+            end_tag_in_body(token);
+        } else if(k == html_token.eof) {
+            eof_in_body(token);
+        }
+    }
+
+    private def whitespace_in_body(token: html_token) {
+        reconstruct_active_formatting_elements();
+        insert_characters(token);
+    }
+
+    private def character_in_body(token: html_token) {
+        reconstruct_active_formatting_elements();
+        insert_characters(token);
+        frameset_ok = false;
+    }
+
+    private def start_tag_in_body(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        when(t) {
+            html_tags.i, html_tags.s, html_tags.b, html_tags.u, html_tags.em, html_tags.tt, html_tags.big, html_tags.code,
+            html_tags.font, html_tags.small, html_tags.strike, html_tags.strong -> {
+                reconstruct_active_formatting_elements();
+                insert_element(token, html_namespace.html);
+                formatting.push_element(open.current()!!, token);
+            }
+            html_tags.a -> {
+                active := formatting.entry_in_scope_with_name("a");
+                if(active != null) {
+                    call_adoption_agency(token);
+                    remove_from_stack(active!!.element!!);
+                    formatting.remove_entry(active!!);
+                }
+                reconstruct_active_formatting_elements();
+                insert_element(token, html_namespace.html);
+                formatting.push_element(open.current()!!, token);
+            }
+            html_tags.h1, html_tags.h2, html_tags.h3, html_tags.h4, html_tags.h5, html_tags.h6 -> {
+                if(open.has_in_button_scope(html_tags.p)) {
+                    close_p_element();
+                }
+                if(html_tags.is_numbered_header(open.current_tag())) {
+                    pop();
+                }
+                insert_element(token, html_namespace.html);
+            }
+            html_tags.p, html_tags.dl, html_tags.ol, html_tags.ul, html_tags.div, html_tags.dir, html_tags.nav, html_tags.main,
+            html_tags.menu, html_tags.aside, html_tags.center, html_tags.figure, html_tags.footer, html_tags.header,
+            html_tags.hgroup, html_tags.dialog, html_tags.details, html_tags.address, html_tags.article, html_tags.search,
+            html_tags.section, html_tags.summary, html_tags.fieldset, html_tags.blockquote, html_tags.figcaption -> {
+                if(open.has_in_button_scope(html_tags.p)) {
+                    close_p_element();
+                }
+                insert_element(token, html_namespace.html);
+            }
+            html_tags.li, html_tags.dd, html_tags.dt -> {
+                list_item_start_tag_in_body(token, t);
+            }
+            html_tags.br, html_tags.img, html_tags.wbr, html_tags.area, html_tags.embed, html_tags.keygen -> {
+                area_start_tag_in_body(token);
+            }
+            html_tags.hr -> {
+                if(open.has_in_button_scope(html_tags.p)) {
+                    close_p_element();
+                }
+                append_element(token, html_namespace.html);
+                frameset_ok = false;
+                token.self_closing_acknowledged = true;
+            }
+            html_tags.rb, html_tags.rtc -> {
+                if(open.has_in_scope(html_tags.ruby)) {
+                    open.generate_implied_end_tags();
+                    update_context_modes();
+                }
+                insert_element(token, html_namespace.html);
+            }
+            html_tags.rt, html_tags.rp -> {
+                if(open.has_in_scope(html_tags.ruby)) {
+                    open.generate_implied_end_tags_except(html_tags.rtc);
+                    update_context_modes();
+                }
+                insert_element(token, html_namespace.html);
+            }
+            html_tags.pre, html_tags.listing -> {
+                if(open.has_in_button_scope(html_tags.p)) {
+                    close_p_element();
+                }
+                insert_element(token, html_namespace.html);
+                skip_next_newline = true;
+                frameset_ok = false;
+            }
+            html_tags.xmp -> {
+                if(open.has_in_button_scope(html_tags.p)) {
+                    close_p_element();
+                }
+                reconstruct_active_formatting_elements();
+                frameset_ok = false;
+                switch_to_text_parsing(token, html_tokenizer.rawtext);
+            }
+            html_tags.svg -> {
+                reconstruct_active_formatting_elements();
+                adjust_svg_attributes(token);
+                adjust_xml_attributes(token);
+                if(token.self_closing) {
+                    append_element(token, html_namespace.svg);
+                } else {
+                    insert_element(token, html_namespace.svg);
+                }
+                token.self_closing_acknowledged = true;
+            }
+            html_tags.math -> {
+                reconstruct_active_formatting_elements();
+                adjust_mathml_attributes(token);
+                adjust_xml_attributes(token);
+                if(token.self_closing) {
+                    append_element(token, html_namespace.mathml);
+                } else {
+                    insert_element(token, html_namespace.mathml);
+                }
+                token.self_closing_acknowledged = true;
+            }
+            html_tags.html -> {
+                if(open.template_count == 0) {
+                    adopt_attributes(open.at(0), token.attributes);
+                }
+            }
+            html_tags.base_, html_tags.link, html_tags.meta, html_tags.style, html_tags.title, html_tags.script,
+            html_tags.bgsound, html_tags.basefont, html_tags.template -> {
+                start_tag_in_head(token);
+            }
+            html_tags.body -> {
+                body := open.properly_nested_body();
+                if(body != null && open.template_count == 0) {
+                    frameset_ok = false;
+                    adopt_attributes(body!!, token.attributes);
+                }
+            }
+            html_tags.form -> {
+                in_template_now : bool = open.template_count > 0;
+                if(form_element == null || in_template_now) {
+                    if(open.has_in_button_scope(html_tags.p)) {
+                        close_p_element();
+                    }
+                    insert_element(token, html_namespace.html);
+                    if(!in_template_now) {
+                        form_element = open.current();
+                    }
+                }
+            }
+            html_tags.nobr -> {
+                reconstruct_active_formatting_elements();
+                if(open.has_in_scope(html_tags.nobr)) {
+                    call_adoption_agency(token);
+                    reconstruct_active_formatting_elements();
+                }
+                insert_element(token, html_namespace.html);
+                formatting.push_element(open.current()!!, token);
+            }
+            html_tags.table -> {
+                if(document.mode != "quirks" && open.has_in_button_scope(html_tags.p)) {
+                    close_p_element();
+                }
+                insert_element(token, html_namespace.html);
+                frameset_ok = false;
+                mode = in_table;
+            }
+            html_tags.input -> {
+                reconstruct_active_formatting_elements();
+                append_element(token, html_namespace.html);
+                if(!is_hidden_input(token)) {
+                    frameset_ok = false;
+                }
+                token.self_closing_acknowledged = true;
+            }
+            html_tags.param, html_tags.track, html_tags.source -> {
+                append_element(token, html_namespace.html);
+                token.self_closing_acknowledged = true;
+            }
+            html_tags.image -> {
+                token.name = "img";
+                area_start_tag_in_body(token);
+            }
+            html_tags.button -> {
+                if(open.has_in_scope(html_tags.button)) {
+                    open.generate_implied_end_tags();
+                    pop_until_tag_popped(html_tags.button);
+                }
+                reconstruct_active_formatting_elements();
+                insert_element(token, html_namespace.html);
+                frameset_ok = false;
+            }
+            html_tags.applet, html_tags.object_, html_tags.marquee -> {
+                reconstruct_active_formatting_elements();
+                insert_element(token, html_namespace.html);
+                formatting.insert_marker();
+                frameset_ok = false;
+            }
+            html_tags.iframe -> {
+                frameset_ok = false;
+                switch_to_text_parsing(token, html_tokenizer.rawtext);
+            }
+            html_tags.select -> {
+                reconstruct_active_formatting_elements();
+                insert_element(token, html_namespace.html);
+                frameset_ok = false;
+                if(mode == in_table || mode == in_caption || mode == in_table_body || mode == in_row || mode == in_cell) {
+                    mode = in_select_in_table;
+                } else {
+                    mode = in_select;
+                }
+            }
+            html_tags.option, html_tags.optgroup -> {
+                if(open.current_tag() == html_tags.option) {
+                    pop();
+                }
+                reconstruct_active_formatting_elements();
+                insert_element(token, html_namespace.html);
+            }
+            html_tags.noembed, html_tags.noframes -> {
+                switch_to_text_parsing(token, html_tokenizer.rawtext);
+            }
+            html_tags.frameset -> {
+                body := open.properly_nested_body();
+                if(frameset_ok && body != null) {
+                    body!!.detach();
+                    open.pop_all_up_to_html();
+                    update_context_modes();
+                    insert_element(token, html_namespace.html);
+                    mode = in_frameset;
+                }
+            }
+            html_tags.textarea -> {
+                insert_element(token, html_namespace.html);
+                skip_next_newline = true;
+                tokenizer.state = html_tokenizer.rcdata;
+                original_mode = mode;
+                frameset_ok = false;
+                mode = text;
+            }
+            html_tags.noscript -> {
+                // scripting is off: an ordinary element
+                reconstruct_active_formatting_elements();
+                insert_element(token, html_namespace.html);
+            }
+            html_tags.plaintext -> {
+                if(open.has_in_button_scope(html_tags.p)) {
+                    close_p_element();
+                }
+                insert_element(token, html_namespace.html);
+                tokenizer.state = html_tokenizer.plaintext;
+            }
+            html_tags.col, html_tags.th, html_tags.td, html_tags.tr, html_tags.head, html_tags.frame, html_tags.tbody,
+            html_tags.tfoot, html_tags.thead, html_tags.caption, html_tags.colgroup -> {
+                // ignored
+            }
+            else -> {
+                reconstruct_active_formatting_elements();
+                insert_element(token, html_namespace.html);
+            }
+        }
+    }
+
+    private def list_item_start_tag_in_body(token: html_token, t: _int64) {
+        frameset_ok = false;
+        idx : _int64 = 0 - 1;
+        if(t == html_tags.li) {
+            idx = open.index_of_topmost(html_tags.li);
+        } else {
+            a : _int64 = open.index_of_topmost(html_tags.dd);
+            b : _int64 = open.index_of_topmost(html_tags.dt);
+            idx = a;
+            if(b > idx) {
+                idx = b;
+            }
+        }
+        if(idx >= 0 && !open.has_list_item_boundary_above(idx)) {
+            element_tag : _int64 = open.at(idx).tag;
+            open.generate_implied_end_tags_except(element_tag);
+            pop_until_tag_popped(element_tag);
+        }
+        if(open.has_in_button_scope(html_tags.p)) {
+            close_p_element();
+        }
+        insert_element(token, html_namespace.html);
+    }
+
+    private def area_start_tag_in_body(token: html_token) {
+        reconstruct_active_formatting_elements();
+        append_element(token, html_namespace.html);
+        frameset_ok = false;
+        token.self_closing_acknowledged = true;
+    }
+
+    private static def is_hidden_input(token: html_token) : bool {
+        type := token.attribute("type");
+        return type != null && io_strings.to_lower(type!!) == "hidden";
+    }
+
+    private def end_tag_in_body(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        when(t) {
+            html_tags.a, html_tags.b, html_tags.i, html_tags.s, html_tags.u, html_tags.em, html_tags.tt, html_tags.big,
+            html_tags.code, html_tags.font, html_tags.nobr, html_tags.small, html_tags.strike, html_tags.strong -> {
+                call_adoption_agency(token);
+            }
+            html_tags.p -> {
+                if(!open.has_in_button_scope(html_tags.p)) {
+                    insert_fake_element("p");
+                }
+                close_p_element();
+            }
+            html_tags.dl, html_tags.ul, html_tags.ol, html_tags.dir, html_tags.div, html_tags.nav, html_tags.pre, html_tags.main,
+            html_tags.menu, html_tags.aside, html_tags.button, html_tags.center, html_tags.figure, html_tags.footer,
+            html_tags.header, html_tags.hgroup, html_tags.dialog, html_tags.address, html_tags.article, html_tags.details,
+            html_tags.search, html_tags.section, html_tags.summary, html_tags.listing, html_tags.fieldset,
+            html_tags.blockquote, html_tags.figcaption -> {
+                if(open.has_in_scope(t)) {
+                    open.generate_implied_end_tags();
+                    pop_until_tag_popped(t);
+                }
+            }
+            html_tags.li -> {
+                if(open.has_in_list_item_scope(html_tags.li)) {
+                    open.generate_implied_end_tags_except(html_tags.li);
+                    pop_until_tag_popped(html_tags.li);
+                }
+            }
+            html_tags.dd, html_tags.dt -> {
+                if(open.has_in_scope(t)) {
+                    open.generate_implied_end_tags_except(t);
+                    pop_until_tag_popped(t);
+                }
+            }
+            html_tags.h1, html_tags.h2, html_tags.h3, html_tags.h4, html_tags.h5, html_tags.h6 -> {
+                if(open.has_numbered_header_in_scope()) {
+                    open.generate_implied_end_tags();
+                    open.pop_until_numbered_header_popped();
+                    update_context_modes();
+                }
+            }
+            html_tags.br -> {
+                reconstruct_active_formatting_elements();
+                insert_fake_element("br");
+                pop();
+                frameset_ok = false;
+            }
+            html_tags.body -> {
+                if(open.has_in_scope(html_tags.body)) {
+                    mode = after_body;
+                }
+            }
+            html_tags.html -> {
+                if(open.has_in_scope(html_tags.body)) {
+                    mode = after_body;
+                    end_tag_after_body(token);
+                }
+            }
+            html_tags.form -> {
+                form_end_tag_in_body();
+            }
+            html_tags.applet, html_tags.object_, html_tags.marquee -> {
+                if(open.has_in_scope(t)) {
+                    open.generate_implied_end_tags();
+                    pop_until_tag_popped(t);
+                    formatting.clear_to_last_marker();
+                }
+            }
+            html_tags.template -> {
+                template_end_tag_in_head(token);
+            }
+            else -> {
+                generic_end_tag_in_body(token);
+            }
+        }
+    }
+
+    private def form_end_tag_in_body() {
+        in_template_now : bool = open.template_count > 0;
+        form := form_element;
+        if(!in_template_now) {
+            form_element = null;
+        }
+        if((form != null || in_template_now) && open.has_in_scope(html_tags.form)
+                && (in_template_now || open.has_element_in_scope(html_tags.form, form!!))) {
+            open.generate_implied_end_tags();
+            if(in_template_now) {
+                pop_until_tag_popped(html_tags.form);
+            } else if(form != null) {
+                remove_from_stack(form!!);
+            }
+        }
+    }
+
+    private def generic_end_tag_in_body(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        i : _int64 = 0;
+        if(t == html_tags.unknown) {
+            i = open.index_of_topmost_by_name(html_namespace.html, token.name);
+        } else {
+            i = open.index_of_topmost(t);
+        }
+        if(i > 0 && !open.has_special_above(i)) {
+            open.generate_implied_end_tags_except(t);
+            if(open.size() - 1 >= i) {
+                shorten_to(i);
+            } else {
+                update_context_modes();
+            }
+        }
+    }
+
+    private def eof_in_body(token: html_token) {
+        if(template_modes.size() > 0) {
+            eof_in_template(token);
+        } else {
+            stop_parsing();
+        }
+    }
+
+    // The "text" insertion mode
+    private def end_tag_in_text(token: html_token) {
+        pop();
+        mode = original_mode;
+    }
+
+    private def eof_in_text(token: html_token) {
+        error();
+        pop();
+        mode = original_mode;
+        on_eof(token);
+    }
+
+    // The "in table" insertion mode
+    private def character_in_table(token: html_token) {
+        if(html_tags.causes_foster_parenting(open.current_tag())) {
+            pending_table_chars.clear();
+            has_non_whitespace_pending = false;
+            original_mode = mode;
+            mode = in_table_text;
+            if(token.kind == html_token.characters) {
+                character_in_table_text(token);
+            } else if(token.kind == html_token.whitespace) {
+                pending_table_chars.add(token);
+            }
+        } else {
+            token_in_table(token);
+        }
+    }
+
+    private def start_tag_in_table(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.td || t == html_tags.th || t == html_tags.tr) {
+            open.clear_back_to_table_context();
+            update_context_modes();
+            insert_fake_element("tbody");
+            mode = in_table_body;
+            start_tag_in_table_body(token);
+        } else if(t == html_tags.style || t == html_tags.script || t == html_tags.template) {
+            start_tag_in_head(token);
+        } else if(t == html_tags.col) {
+            open.clear_back_to_table_context();
+            update_context_modes();
+            insert_fake_element("colgroup");
+            mode = in_column_group;
+            start_tag_in_column_group(token);
+        } else if(t == html_tags.form) {
+            if(form_element == null && open.template_count == 0) {
+                insert_element(token, html_namespace.html);
+                form_element = open.current();
+                pop();
+            }
+        } else if(t == html_tags.table) {
+            if(open.has_in_table_scope(html_tags.table)) {
+                pop_until_tag_popped(html_tags.table);
+                reset_insertion_mode();
+                process_start_tag(token);
+            }
+        } else if(t == html_tags.tbody || t == html_tags.tfoot || t == html_tags.thead) {
+            open.clear_back_to_table_context();
+            update_context_modes();
+            insert_element(token, html_namespace.html);
+            mode = in_table_body;
+        } else if(t == html_tags.input) {
+            if(is_hidden_input(token)) {
+                append_element(token, html_namespace.html);
+            } else {
+                token_in_table(token);
+            }
+            token.self_closing_acknowledged = true;
+        } else if(t == html_tags.caption) {
+            open.clear_back_to_table_context();
+            update_context_modes();
+            formatting.insert_marker();
+            insert_element(token, html_namespace.html);
+            mode = in_caption;
+        } else if(t == html_tags.colgroup) {
+            open.clear_back_to_table_context();
+            update_context_modes();
+            insert_element(token, html_namespace.html);
+            mode = in_column_group;
+        } else {
+            token_in_table(token);
+        }
+    }
+
+    private def end_tag_in_table(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.table) {
+            if(open.has_in_table_scope(html_tags.table)) {
+                pop_until_tag_popped(html_tags.table);
+                reset_insertion_mode();
+            }
+        } else if(t == html_tags.template) {
+            template_end_tag_in_head(token);
+        } else if(t == html_tags.body || t == html_tags.caption || t == html_tags.col || t == html_tags.colgroup
+                || t == html_tags.html || t == html_tags.tbody || t == html_tags.td || t == html_tags.tfoot
+                || t == html_tags.th || t == html_tags.thead || t == html_tags.tr) {
+            // ignored
+        } else {
+            token_in_table(token);
+        }
+    }
+
+    /** anything else in a table: processed as in body, with foster parenting on */
+    private def token_in_table(token: html_token) {
+        saved : bool = foster_parenting;
+        foster_parenting = true;
+        mode_in_body(token);
+        foster_parenting = saved;
+    }
+
+    // The "in table text" insertion mode
+    private def character_in_table_text(token: html_token) {
+        pending_table_chars.add(token);
+        has_non_whitespace_pending = true;
+    }
+
+    private def token_in_table_text(token: html_token) {
+        if(has_non_whitespace_pending) {
+            foreach(pending in pending_table_chars) {
+                token_in_table(pending);
+            }
+        } else {
+            foreach(pending in pending_table_chars) {
+                insert_characters(pending);
+            }
+        }
+        pending_table_chars.clear();
+        flush_pending_text();
+        mode = original_mode;
+        process_token(token);
+    }
+
+    // The "in caption" insertion mode
+    private static def is_table_void(t: _int64) : bool {
+        return t == html_tags.caption || t == html_tags.col || t == html_tags.colgroup || t == html_tags.tbody
+            || t == html_tags.td || t == html_tags.tfoot || t == html_tags.th || t == html_tags.thead || t == html_tags.tr;
+    }
+
+    private def start_tag_in_caption(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(is_table_void(t)) {
+            if(open.has_in_table_scope(html_tags.caption)) {
+                open.generate_implied_end_tags();
+                pop_until_tag_popped(html_tags.caption);
+                formatting.clear_to_last_marker();
+                mode = in_table;
+                start_tag_in_table(token);
+            }
+        } else {
+            start_tag_in_body(token);
+        }
+    }
+
+    private def end_tag_in_caption(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.caption || t == html_tags.table) {
+            if(open.has_in_table_scope(html_tags.caption)) {
+                open.generate_implied_end_tags();
+                pop_until_tag_popped(html_tags.caption);
+                formatting.clear_to_last_marker();
+                mode = in_table;
+                if(t == html_tags.table) {
+                    end_tag_in_table(token);
+                }
+            }
+        } else if(t == html_tags.body || t == html_tags.col || t == html_tags.colgroup || t == html_tags.html
+                || t == html_tags.tbody || t == html_tags.td || t == html_tags.tfoot || t == html_tags.th
+                || t == html_tags.thead || t == html_tags.tr) {
+            // ignored
+        } else {
+            end_tag_in_body(token);
+        }
+    }
+
+    // The "in column group" insertion mode
+    private def start_tag_in_column_group(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.html) {
+            start_tag_in_body(token);
+        } else if(t == html_tags.col) {
+            append_element(token, html_namespace.html);
+            token.self_closing_acknowledged = true;
+        } else if(t == html_tags.template) {
+            start_tag_in_head(token);
+        } else {
+            token_in_column_group(token);
+        }
+    }
+
+    private def end_tag_in_column_group(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.colgroup) {
+            if(open.current_tag() == html_tags.colgroup) {
+                pop();
+                mode = in_table;
+            }
+        } else if(t == html_tags.template) {
+            template_end_tag_in_head(token);
+        } else if(t == html_tags.col) {
+            // ignored
+        } else {
+            token_in_column_group(token);
+        }
+    }
+
+    private def token_in_column_group(token: html_token) {
+        if(open.current_tag() == html_tags.colgroup) {
+            pop();
+            mode = in_table;
+            process_token(token);
+        }
+    }
+
+    // The "in table body" insertion mode
+    private def start_tag_in_table_body(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.tr) {
+            open.clear_back_to_table_body_context();
+            update_context_modes();
+            insert_element(token, html_namespace.html);
+            mode = in_row;
+        } else if(t == html_tags.th || t == html_tags.td) {
+            open.clear_back_to_table_body_context();
+            update_context_modes();
+            insert_fake_element("tr");
+            mode = in_row;
+            start_tag_in_row(token);
+        } else if(t == html_tags.caption || t == html_tags.col || t == html_tags.colgroup || t == html_tags.tbody
+                || t == html_tags.tfoot || t == html_tags.thead) {
+            if(open.has_table_body_context_in_table_scope()) {
+                open.clear_back_to_table_body_context();
+                pop();
+                mode = in_table;
+                start_tag_in_table(token);
+            }
+        } else {
+            start_tag_in_table(token);
+        }
+    }
+
+    private def end_tag_in_table_body(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.tbody || t == html_tags.tfoot || t == html_tags.thead) {
+            if(open.has_in_table_scope(t)) {
+                open.clear_back_to_table_body_context();
+                pop();
+                mode = in_table;
+            }
+        } else if(t == html_tags.table) {
+            if(open.has_table_body_context_in_table_scope()) {
+                open.clear_back_to_table_body_context();
+                pop();
+                mode = in_table;
+                end_tag_in_table(token);
+            }
+        } else if(t == html_tags.body || t == html_tags.caption || t == html_tags.col || t == html_tags.colgroup
+                || t == html_tags.html || t == html_tags.td || t == html_tags.th || t == html_tags.tr) {
+            // ignored
+        } else {
+            end_tag_in_table(token);
+        }
+    }
+
+    // The "in row" insertion mode
+    private def start_tag_in_row(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.th || t == html_tags.td) {
+            open.clear_back_to_table_row_context();
+            update_context_modes();
+            insert_element(token, html_namespace.html);
+            mode = in_cell;
+            formatting.insert_marker();
+        } else if(t == html_tags.caption || t == html_tags.col || t == html_tags.colgroup || t == html_tags.tbody
+                || t == html_tags.tfoot || t == html_tags.thead || t == html_tags.tr) {
+            if(open.has_in_table_scope(html_tags.tr)) {
+                open.clear_back_to_table_row_context();
+                pop();
+                mode = in_table_body;
+                start_tag_in_table_body(token);
+            }
+        } else {
+            start_tag_in_table(token);
+        }
+    }
+
+    private def end_tag_in_row(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.tr) {
+            if(open.has_in_table_scope(html_tags.tr)) {
+                open.clear_back_to_table_row_context();
+                pop();
+                mode = in_table_body;
+            }
+        } else if(t == html_tags.table) {
+            if(open.has_in_table_scope(html_tags.tr)) {
+                open.clear_back_to_table_row_context();
+                pop();
+                mode = in_table_body;
+                end_tag_in_table_body(token);
+            }
+        } else if(t == html_tags.tbody || t == html_tags.tfoot || t == html_tags.thead) {
+            if(open.has_in_table_scope(t) && open.has_in_table_scope(html_tags.tr)) {
+                open.clear_back_to_table_row_context();
+                pop();
+                mode = in_table_body;
+                end_tag_in_table_body(token);
+            }
+        } else if(t == html_tags.body || t == html_tags.caption || t == html_tags.col || t == html_tags.colgroup
+                || t == html_tags.html || t == html_tags.td || t == html_tags.th) {
+            // ignored
+        } else {
+            end_tag_in_table(token);
+        }
+    }
+
+    // The "in cell" insertion mode
+    private def start_tag_in_cell(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(is_table_void(t)) {
+            if(open.has_in_table_scope(html_tags.td) || open.has_in_table_scope(html_tags.th)) {
+                close_table_cell();
+                start_tag_in_row(token);
+            }
+        } else {
+            start_tag_in_body(token);
+        }
+    }
+
+    private def end_tag_in_cell(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.td || t == html_tags.th) {
+            if(open.has_in_table_scope(t)) {
+                open.generate_implied_end_tags();
+                pop_until_tag_popped(t);
+                formatting.clear_to_last_marker();
+                mode = in_row;
+            }
+        } else if(t == html_tags.table || t == html_tags.tbody || t == html_tags.tfoot || t == html_tags.thead || t == html_tags.tr) {
+            if(open.has_in_table_scope(t)) {
+                close_table_cell();
+                end_tag_in_row(token);
+            }
+        } else if(t == html_tags.body || t == html_tags.caption || t == html_tags.col || t == html_tags.colgroup || t == html_tags.html) {
+            // ignored
+        } else {
+            end_tag_in_body(token);
+        }
+    }
+
+    // The "in select" insertion mode
+    private def start_tag_in_select(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.html) {
+            start_tag_in_body(token);
+        } else if(t == html_tags.option) {
+            if(open.current_tag() == html_tags.option) {
+                pop();
+            }
+            insert_element(token, html_namespace.html);
+        } else if(t == html_tags.optgroup) {
+            if(open.current_tag() == html_tags.option) {
+                pop();
+            }
+            if(open.current_tag() == html_tags.optgroup) {
+                pop();
+            }
+            insert_element(token, html_namespace.html);
+        } else if(t == html_tags.hr) {
+            if(open.current_tag() == html_tags.option) {
+                pop();
+            }
+            if(open.current_tag() == html_tags.optgroup) {
+                pop();
+            }
+            append_element(token, html_namespace.html);
+            token.self_closing_acknowledged = true;
+        } else if(t == html_tags.input || t == html_tags.keygen || t == html_tags.textarea || t == html_tags.select) {
+            if(open.has_in_select_scope(html_tags.select)) {
+                pop_until_tag_popped(html_tags.select);
+                reset_insertion_mode();
+                if(t != html_tags.select) {
+                    process_start_tag(token);
+                }
+            }
+        } else if(t == html_tags.script || t == html_tags.template) {
+            start_tag_in_head(token);
+        }
+    }
+
+    private def end_tag_in_select(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.optgroup) {
+            if(open.size() > 1 && open.current_tag() == html_tags.option && open.at(open.size() - 2).tag == html_tags.optgroup) {
+                pop();
+            }
+            if(open.current_tag() == html_tags.optgroup) {
+                pop();
+            }
+        } else if(t == html_tags.option) {
+            if(open.current_tag() == html_tags.option) {
+                pop();
+            }
+        } else if(t == html_tags.select) {
+            if(open.has_in_select_scope(html_tags.select)) {
+                pop_until_tag_popped(html_tags.select);
+                reset_insertion_mode();
+            }
+        } else if(t == html_tags.template) {
+            template_end_tag_in_head(token);
+        }
+    }
+
+    // The "in select in table" insertion mode
+    private static def is_table_part(t: _int64) : bool {
+        return t == html_tags.caption || t == html_tags.table || t == html_tags.tbody || t == html_tags.tfoot
+            || t == html_tags.thead || t == html_tags.tr || t == html_tags.td || t == html_tags.th;
+    }
+
+    private def start_tag_in_select_in_table(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(is_table_part(t)) {
+            pop_until_tag_popped(html_tags.select);
+            reset_insertion_mode();
+            process_start_tag(token);
+        } else {
+            start_tag_in_select(token);
+        }
+    }
+
+    private def end_tag_in_select_in_table(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(is_table_part(t)) {
+            if(open.has_in_table_scope(t)) {
+                pop_until_tag_popped(html_tags.select);
+                reset_insertion_mode();
+                on_end_tag(token);
+            }
+        } else {
+            end_tag_in_select(token);
+        }
+    }
+
+    // The "in template" insertion mode
+    private def set_current_template_mode(new_mode: _int64) {
+        template_modes.put(template_modes.size() - 1, new_mode);
+    }
+
+    private def start_tag_in_template(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.base_ || t == html_tags.basefont || t == html_tags.bgsound || t == html_tags.link
+                || t == html_tags.meta || t == html_tags.noframes || t == html_tags.script || t == html_tags.style
+                || t == html_tags.template || t == html_tags.title) {
+            start_tag_in_head(token);
+        } else if(t == html_tags.caption || t == html_tags.colgroup || t == html_tags.tbody || t == html_tags.tfoot || t == html_tags.thead) {
+            set_current_template_mode(in_table);
+            mode = in_table;
+            start_tag_in_table(token);
+        } else if(t == html_tags.col) {
+            set_current_template_mode(in_column_group);
+            mode = in_column_group;
+            start_tag_in_column_group(token);
+        } else if(t == html_tags.tr) {
+            set_current_template_mode(in_table_body);
+            mode = in_table_body;
+            start_tag_in_table_body(token);
+        } else if(t == html_tags.td || t == html_tags.th) {
+            set_current_template_mode(in_row);
+            mode = in_row;
+            start_tag_in_row(token);
+        } else {
+            set_current_template_mode(in_body);
+            mode = in_body;
+            start_tag_in_body(token);
+        }
+    }
+
+    private def end_tag_in_template(token: html_token) {
+        if(html_tags.id_of(token.name) == html_tags.template) {
+            template_end_tag_in_head(token);
+        }
+    }
+
+    private def eof_in_template(token: html_token) {
+        if(open.template_count > 0) {
+            while(open.template_count > 0) {
+                pop_until_tag_popped(html_tags.template);
+                formatting.clear_to_last_marker();
+                if(template_modes.size() > 0) {
+                    template_modes.pop_last();
+                }
+            }
+            reset_insertion_mode();
+            on_eof(token);
+        } else {
+            stop_parsing();
+        }
+    }
+
+    // The "after body" insertion mode
+    private def start_tag_after_body(token: html_token) {
+        if(html_tags.id_of(token.name) == html_tags.html) {
+            start_tag_in_body(token);
+        } else {
+            token_after_body(token);
+        }
+    }
+
+    private def end_tag_after_body(token: html_token) {
+        if(html_tags.id_of(token.name) == html_tags.html) {
+            if(fragment_context == null) {
+                mode = after_after_body;
+            }
+        } else {
+            token_after_body(token);
+        }
+    }
+
+    private def token_after_body(token: html_token) {
+        mode = in_body;
+        mode_in_body(token);
+    }
+
+    // The "in frameset" insertion mode
+    private def start_tag_in_frameset(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.html) {
+            start_tag_in_body(token);
+        } else if(t == html_tags.frameset) {
+            insert_element(token, html_namespace.html);
+        } else if(t == html_tags.frame) {
+            append_element(token, html_namespace.html);
+            token.self_closing_acknowledged = true;
+        } else if(t == html_tags.noframes) {
+            start_tag_in_head(token);
+        }
+    }
+
+    private def end_tag_in_frameset(token: html_token) {
+        if(html_tags.id_of(token.name) == html_tags.frameset && !open.is_root_html_current()) {
+            pop();
+            if(fragment_context == null && open.current_tag() != html_tags.frameset) {
+                mode = after_frameset;
+            }
+        }
+    }
+
+    // The "after frameset" insertion mode
+    private def start_tag_after_frameset(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.html) {
+            start_tag_in_body(token);
+        } else if(t == html_tags.noframes) {
+            start_tag_in_head(token);
+        }
+    }
+
+    private def end_tag_after_frameset(token: html_token) {
+        if(html_tags.id_of(token.name) == html_tags.html) {
+            mode = after_after_frameset;
+        }
+    }
+
+    // The "after after body" insertion mode
+    private def start_tag_after_after_body(token: html_token) {
+        if(html_tags.id_of(token.name) == html_tags.html) {
+            start_tag_in_body(token);
+        } else {
+            token_after_after_body(token);
+        }
+    }
+
+    private def token_after_after_body(token: html_token) {
+        mode = in_body;
+        mode_in_body(token);
+    }
+
+    // The "after after frameset" insertion mode
+    private def start_tag_after_after_frameset(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.html) {
+            start_tag_in_body(token);
+        } else if(t == html_tags.noframes) {
+            start_tag_in_head(token);
+        }
+    }
+
+    // The rules for parsing tokens in foreign content
+    private def pop_until_html_or_integration_point() {
+        while(open.size() > 0) {
+            c := open.current()!!;
+            if(c.namespace == html_namespace.html || is_integration_point(c, 0)) {
+                break;
+            }
+            pop();
+        }
+    }
+
+    private def start_tag_in_foreign_content(token: html_token) {
+        if(causes_exit(token)) {
+            pop_until_html_or_integration_point();
+            start_tag_outside_foreign_content(token);
+        } else {
+            current := adjusted_current()!!;
+            current_ns : _int64 = current.namespace;
+            if(current_ns == html_namespace.mathml) {
+                adjust_mathml_attributes(token);
+            } else if(current_ns == html_namespace.svg) {
+                adjust_svg_tag_name(token);
+                adjust_svg_attributes(token);
+            }
+            adjust_xml_attributes(token);
+            if(token.self_closing) {
+                append_element(token, current_ns);
+            } else {
+                insert_element(token, current_ns);
+            }
+            token.self_closing_acknowledged = true;
+        }
+    }
+
+    private def end_tag_in_foreign_content(token: html_token) {
+        t : _int64 = html_tags.id_of(token.name);
+        if(t == html_tags.p || t == html_tags.br) {
+            pop_until_html_or_integration_point();
+            end_tag_outside_foreign_content(token);
+            return;
+        }
+        if(open.size() <= 1) {
+            return;
+        }
+        name := token.name;
+        i : _int64 = open.index_of_topmost_by_name(html_namespace.svg, name);
+        m : _int64 = open.index_of_topmost_by_name(html_namespace.mathml, name);
+        if(m > i) {
+            i = m;
+        }
+        adjusted := svg_tag_name_of(name);
+        if(adjusted != null) {
+            a : _int64 = open.index_of_topmost_by_name(html_namespace.svg, adjusted!!);
+            if(a > i) {
+                i = a;
+            }
+        }
+        if(i > open.index_of_topmost_html()) {
+            token.name = open.at(i).tag_name;
+            shorten_to(i);
+        } else {
+            end_tag_outside_foreign_content(token);
+        }
+    }
+}
+
+/**
+ * What a doctype means for the document's mode: the lists of public and system identifiers of old DTDs that
+ * put a document into quirks mode or limited-quirks mode (the standard's "the initial insertion mode").
+ */
+class html_doctype_rules {
+    /** true for `<!DOCTYPE html>` with no identifiers, or the legacy-compat system identifier alone */
+    static def is_conforming(token: html_token) : bool {
+        return token.name == "html" && !token.name_missing && token.public_id == null
+            && (token.system_id == null || token.system_id!! == "about:legacy-compat");
+    }
+
+    /** "quirks", "limited-quirks" or "no-quirks" */
+    static def document_mode(token: html_token) : string {
+        if(token.name_missing || token.name != "html") {
+            return "quirks";
+        }
+        if(token.system_id != null && io_strings.to_lower(token.system_id!!) == "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd") {
+            return "quirks";
+        }
+        if(token.public_id != null) {
+            public_id := io_strings.to_lower(token.public_id!!);
+            if(public_id == "-//w3o//dtd w3 html strict 3.0//en//" || public_id == "-/w3c/dtd html 4.0 transitional/en" || public_id == "html") {
+                return "quirks";
+            }
+            if(has_prefix(public_id, quirks_prefixes())) {
+                return "quirks";
+            }
+            if(token.system_id == null && has_prefix(public_id, new string[] { "-//w3c//dtd html 4.01 frameset//", "-//w3c//dtd html 4.01 transitional//" })) {
+                return "quirks";
+            }
+            if(has_prefix(public_id, new string[] { "-//w3c//dtd xhtml 1.0 frameset//", "-//w3c//dtd xhtml 1.0 transitional//" })) {
+                return "limited-quirks";
+            }
+            if(token.system_id != null && has_prefix(public_id, new string[] { "-//w3c//dtd html 4.01 frameset//", "-//w3c//dtd html 4.01 transitional//" })) {
+                return "limited-quirks";
+            }
+        }
+        return "no-quirks";
+    }
+
+    private static def has_prefix(text: string, prefixes: string[]) : bool {
+        foreach(p in prefixes) {
+            if(text.starts_with(p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static def quirks_prefixes() : string[] {
+        return new string[] {
+            "+//silmaril//dtd html pro v0r11 19970101//",
+            "-//as//dtd html 3.0 aswedit + extensions//",
+            "-//advasoft ltd//dtd html 3.0 aswedit + extensions//",
+            "-//ietf//dtd html 2.0 level 1//",
+            "-//ietf//dtd html 2.0 level 2//",
+            "-//ietf//dtd html 2.0 strict level 1//",
+            "-//ietf//dtd html 2.0 strict level 2//",
+            "-//ietf//dtd html 2.0 strict//",
+            "-//ietf//dtd html 2.0//",
+            "-//ietf//dtd html 2.1e//",
+            "-//ietf//dtd html 3.0//",
+            "-//ietf//dtd html 3.2 final//",
+            "-//ietf//dtd html 3.2//",
+            "-//ietf//dtd html 3//",
+            "-//ietf//dtd html level 0//",
+            "-//ietf//dtd html level 1//",
+            "-//ietf//dtd html level 2//",
+            "-//ietf//dtd html level 3//",
+            "-//ietf//dtd html strict level 0//",
+            "-//ietf//dtd html strict level 1//",
+            "-//ietf//dtd html strict level 2//",
+            "-//ietf//dtd html strict level 3//",
+            "-//ietf//dtd html strict//",
+            "-//ietf//dtd html//",
+            "-//metrius//dtd metrius presentational//",
+            "-//microsoft//dtd internet explorer 2.0 html strict//",
+            "-//microsoft//dtd internet explorer 2.0 html//",
+            "-//microsoft//dtd internet explorer 2.0 tables//",
+            "-//microsoft//dtd internet explorer 3.0 html strict//",
+            "-//microsoft//dtd internet explorer 3.0 html//",
+            "-//microsoft//dtd internet explorer 3.0 tables//",
+            "-//netscape comm. corp.//dtd html//",
+            "-//netscape comm. corp.//dtd strict html//",
+            "-//o'reilly and associates//dtd html 2.0//",
+            "-//o'reilly and associates//dtd html extended 1.0//",
+            "-//o'reilly and associates//dtd html extended relaxed 1.0//",
+            "-//sq//dtd html 2.0 hotmetal + extensions//",
+            "-//softquad software//dtd hotmetal pro 6.0::19990601::extensions to html 4.0//",
+            "-//softquad//dtd hotmetal pro 4.0::19971010::extensions to html 4.0//",
+            "-//spyglass//dtd html 2.0 extended//",
+            "-//sun microsystems corp.//dtd hotjava html//",
+            "-//sun microsystems corp.//dtd hotjava strict html//",
+            "-//w3c//dtd html 3 1995-03-24//",
+            "-//w3c//dtd html 3.2 draft//",
+            "-//w3c//dtd html 3.2 final//",
+            "-//w3c//dtd html 3.2//",
+            "-//w3c//dtd html 3.2s draft//",
+            "-//w3c//dtd html 4.0 frameset//",
+            "-//w3c//dtd html 4.0 transitional//",
+            "-//w3c//dtd html experimental 19960712//",
+            "-//w3c//dtd html experimental 970421//",
+            "-//w3c//dtd w3 html//",
+            "-//w3o//dtd w3 html 3.0//",
+            "-//webtechs//dtd mozilla html 2.0//",
+            "-//webtechs//dtd mozilla html//" };
+    }
+}

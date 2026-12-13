@@ -1,0 +1,264 @@
+mod html5_tests_tree;
+
+import ( std.testing, std.io, std.text, html5 )
+
+/**
+ * The tree builder against html5lib-tests/tree-construction: one test per .dat file, every case parsed
+ * (as a document, or as a fragment with the context element the case names) and its tree written in the
+ * suite's own dump format and compared line for line with the expected one. Cases marked #script-on are
+ * skipped (scripting is off here); parse errors are not compared. A failing case is reported by file and index
+ * with its input.
+ */
+
+@embed_dir("data/tree-construction", "*.dat")
+class tree_files { }
+
+/** one case of a .dat file */
+class dat_case {
+    index : _int64 = 0;
+    data : string = "";
+    document : string = "";
+    fragment : string? = null;
+    script_on : bool = false;
+    script_off : bool = false;
+}
+
+/** the cases of one .dat file, read the way html5lib's own reader does (one trailing line end per section removed) */
+def read_dat(text: string) : list<dat_case> {
+    cases := new list<dat_case>();
+    lines := io_strings.split(text, 10);
+    sections := new hash_map<string, string_builder>();
+    key : string = "";
+    started : bool = false;
+    for(i : _int64 = 0; i < lines.size(); i++) {
+        line := lines.at(i);
+        if(i == lines.size() - 1 && line == "") {
+            break;
+        }
+        heading : string = "";
+        if(line == "#data" || line == "#errors" || line == "#new-errors" || line == "#document-fragment"
+                || line == "#script-off" || line == "#script-on" || line == "#document") {
+            heading = line.substring(1, line.size());
+        }
+        if(heading != "") {
+            if(started && heading == "data") {
+                cases.add(finish_case(sections, cases.size()));
+                sections = new hash_map<string, string_builder>();
+            }
+            started = true;
+            key = heading;
+            sections.put(key, new string_builder(""));
+        } else if(started) {
+            sections.at(key)!!.append(line).append("\n");
+        }
+    }
+    if(started) {
+        cases.add(finish_case(sections, cases.size()));
+    }
+    return cases;
+}
+
+def section(sections: hash_map<string, string_builder>, key: string) : string? {
+    b := sections.at(key);
+    if(b == null) {
+        return null;
+    }
+    value := b!!.build();
+    // the blank line before the next case, then the section's own line end
+    if(value.ends_with("\n\n") && key == "document") {
+        value = value.substring(0, value.size() - 1);
+    }
+    if(value.ends_with("\n")) {
+        value = value.substring(0, value.size() - 1);
+    }
+    return value;
+}
+
+def finish_case(sections: hash_map<string, string_builder>, index: _int64) : dat_case {
+    c := new dat_case();
+    c.index = index;
+    c.data = section(sections, "data") ?: "";
+    c.document = section(sections, "document") ?: "";
+    c.fragment = section(sections, "document-fragment");
+    c.script_on = sections.contains_key("script-on");
+    c.script_off = sections.contains_key("script-off");
+    return c;
+}
+
+/** the tree in html5lib's dump format */
+def dump(node: html_node) : string {
+    out := new string_builder("");
+    foreach(child in node.child_nodes) {
+        dump_node(child, 0, out);
+    }
+    text := out.build();
+    if(text.ends_with("\n")) {
+        text = text.substring(0, text.size() - 1);
+    }
+    return text;
+}
+
+def indent(depth: _int64, out: string_builder) {
+    out.append("| ");
+    for(k : _int64 = 0; k < depth; k++) {
+        out.append("  ");
+    }
+}
+
+def dump_node(node: html_node, depth: _int64, out: string_builder) {
+    indent(depth, out);
+    if(node is html_element) {
+        e := node as html_element;
+        out.append("<");
+        if(e.namespace == html_namespace.svg) {
+            out.append("svg ");
+        } else if(e.namespace == html_namespace.mathml) {
+            out.append("math ");
+        }
+        out.append(e.tag_name).append(">\n");
+        names := new list<string>();
+        foreach(a in e.attributes) {
+            shown := a.name;
+            if(a.namespace != html_namespace.none) {
+                if(a.namespace == html_namespace.xmlns && a.name == "xmlns") {
+                    shown = "xmlns";
+                } else {
+                    shown = a.prefix + " " + a.name;
+                }
+            }
+            names.add(shown + "=\"" + a.value + "\"");
+        }
+        io_strings.sort(names);
+        foreach(line in names) {
+            indent(depth + 1, out);
+            out.append(line).append("\n");
+        }
+        if(e.template_content != null) {
+            indent(depth + 1, out);
+            out.append("content\n");
+            foreach(child in e.template_content!!.child_nodes) {
+                dump_node(child, depth + 2, out);
+            }
+        }
+        foreach(child in e.child_nodes) {
+            dump_node(child, depth + 1, out);
+        }
+    } else if(node is html_text) {
+        out.append("\"").append((node as html_text).data).append("\"\n");
+    } else if(node is html_comment) {
+        out.append("<!-- ").append((node as html_comment).data).append(" -->\n");
+    } else if(node is html_doctype) {
+        d := node as html_doctype;
+        out.append("<!DOCTYPE ").append(d.name);
+        if(d.public_id != "" || d.system_id != "") {
+            out.append(" \"").append(d.public_id).append("\" \"").append(d.system_id).append("\"");
+        }
+        out.append(">\n");
+    }
+}
+
+/** the context element a #document-fragment line names: "div", "svg path", "math mi" */
+def context_of(spec: string) : html_element {
+    if(spec.starts_with("svg ")) {
+        return new html_element(spec.substring(4, spec.size()), html_namespace.svg);
+    }
+    if(spec.starts_with("math ")) {
+        return new html_element(spec.substring(5, spec.size()), html_namespace.mathml);
+    }
+    return new html_element(spec, html_namespace.html);
+}
+
+/** runs every case of one html5lib tree-construction file; the answer is "all N cases pass" or the failing cases */
+def run_tree_file(file_name: string) : string {
+    text := fs_utils.read_text(tree_files.files(), file_name);
+    cases := read_dat(text);
+    failed := new list<string>();
+    total : _int64 = 0;
+    skipped : _int64 = 0;
+    foreach(c in cases) {
+        if(c.script_on) {
+            skipped++;
+            continue;
+        }
+        total++;
+        actual : string = "";
+        try {
+            if(c.fragment != null) {
+                actual = dump(html5.parse_fragment(c.data, context_of(c.fragment!!)));
+            } else {
+                actual = dump(html5.parse(c.data));
+            }
+        } catch(e: exception) {
+            actual = "threw " + e.get_message();
+        }
+        if(actual != c.document) {
+            failed.add(file_name + " #" + c.index + " data: " + c.data + "\n--- expected:\n" + c.document + "\n--- got:\n" + actual);
+        }
+    }
+    if(failed.size() == 0) {
+        if(skipped > 0) {
+            return "all " + total + " cases pass, " + skipped + " need scripting";
+        }
+        return "all " + total + " cases pass";
+    }
+    return "" + failed.size() + " of " + total + " cases fail:\n" + io_strings.join(failed, "\n\n");
+}
+
+tests "html5.tree" {
+    test "tests1.dat" { expect(run_tree_file("tests1.dat")).should_be("all 112 cases pass"); }
+    test "tests2.dat" { expect(run_tree_file("tests2.dat")).should_be("all 63 cases pass"); }
+    test "tests3.dat" { expect(run_tree_file("tests3.dat")).should_be("all 24 cases pass"); }
+    test "tests4.dat" { expect(run_tree_file("tests4.dat")).should_be("all 9 cases pass"); }
+    test "tests5.dat" { expect(run_tree_file("tests5.dat")).should_be("all 16 cases pass, 1 need scripting"); }
+    test "tests6.dat" { expect(run_tree_file("tests6.dat")).should_be("all 52 cases pass"); }
+    test "tests7.dat" { expect(run_tree_file("tests7.dat")).should_be("all 34 cases pass"); }
+    test "tests8.dat" { expect(run_tree_file("tests8.dat")).should_be("all 10 cases pass"); }
+    test "tests9.dat" { expect(run_tree_file("tests9.dat")).should_be("all 27 cases pass"); }
+    test "tests10.dat" { expect(run_tree_file("tests10.dat")).should_be("all 54 cases pass"); }
+    test "tests11.dat" { expect(run_tree_file("tests11.dat")).should_be("all 13 cases pass"); }
+    test "tests12.dat" { expect(run_tree_file("tests12.dat")).should_be("all 2 cases pass"); }
+    test "tests14.dat" { expect(run_tree_file("tests14.dat")).should_be("all 7 cases pass"); }
+    test "tests15.dat" { expect(run_tree_file("tests15.dat")).should_be("all 14 cases pass"); }
+    test "tests16.dat" { expect(run_tree_file("tests16.dat")).should_be("all 191 cases pass, 6 need scripting"); }
+    test "tests17.dat" { expect(run_tree_file("tests17.dat")).should_be("all 13 cases pass"); }
+    test "tests18.dat" { expect(run_tree_file("tests18.dat")).should_be("all 36 cases pass"); }
+    test "tests19.dat" { expect(run_tree_file("tests19.dat")).should_be("all 103 cases pass"); }
+    test "tests20.dat" { expect(run_tree_file("tests20.dat")).should_be("all 64 cases pass"); }
+    test "tests21.dat" { expect(run_tree_file("tests21.dat")).should_be("all 23 cases pass"); }
+    test "tests22.dat" { expect(run_tree_file("tests22.dat")).should_be("all 5 cases pass"); }
+    test "tests23.dat" { expect(run_tree_file("tests23.dat")).should_be("all 5 cases pass"); }
+    test "tests24.dat" { expect(run_tree_file("tests24.dat")).should_be("all 8 cases pass"); }
+    test "tests25.dat" { expect(run_tree_file("tests25.dat")).should_be("all 26 cases pass"); }
+    test "tests26.dat" { expect(run_tree_file("tests26.dat")).should_be("all 20 cases pass"); }
+    test "adoption01.dat" { expect(run_tree_file("adoption01.dat")).should_be("all 18 cases pass"); }
+    test "adoption02.dat" { expect(run_tree_file("adoption02.dat")).should_be("all 2 cases pass"); }
+    test "blocks.dat" { expect(run_tree_file("blocks.dat")).should_be("all 48 cases pass"); }
+    test "comments01.dat" { expect(run_tree_file("comments01.dat")).should_be("all 16 cases pass"); }
+    test "doctype01.dat" { expect(run_tree_file("doctype01.dat")).should_be("all 37 cases pass"); }
+    test "domjs-unsafe.dat" { expect(run_tree_file("domjs-unsafe.dat")).should_be("all 49 cases pass"); }
+    test "entities01.dat" { expect(run_tree_file("entities01.dat")).should_be("all 75 cases pass"); }
+    test "entities02.dat" { expect(run_tree_file("entities02.dat")).should_be("all 26 cases pass"); }
+    test "foreign-fragment.dat" { expect(run_tree_file("foreign-fragment.dat")).should_be("all 66 cases pass"); }
+    test "html5test-com.dat" { expect(run_tree_file("html5test-com.dat")).should_be("all 24 cases pass"); }
+    test "inbody01.dat" { expect(run_tree_file("inbody01.dat")).should_be("all 4 cases pass"); }
+    test "isindex.dat" { expect(run_tree_file("isindex.dat")).should_be("all 4 cases pass"); }
+    test "main-element.dat" { expect(run_tree_file("main-element.dat")).should_be("all 3 cases pass"); }
+    test "math.dat" { expect(run_tree_file("math.dat")).should_be("all 8 cases pass"); }
+    test "menuitem-element.dat" { expect(run_tree_file("menuitem-element.dat")).should_be("all 20 cases pass"); }
+    test "namespace-sensitivity.dat" { expect(run_tree_file("namespace-sensitivity.dat")).should_be("all 1 cases pass"); }
+    test "noscript01.dat" { expect(run_tree_file("noscript01.dat")).should_be("all 18 cases pass"); }
+    test "pending-spec-changes.dat" { expect(run_tree_file("pending-spec-changes.dat")).should_be("all 3 cases pass"); }
+    test "pending-spec-changes-plain-text-unsafe.dat" { expect(run_tree_file("pending-spec-changes-plain-text-unsafe.dat")).should_be("all 1 cases pass"); }
+    test "plain-text-unsafe.dat" { expect(run_tree_file("plain-text-unsafe.dat")).should_be("all 33 cases pass"); }
+    test "quirks01.dat" { expect(run_tree_file("quirks01.dat")).should_be("all 4 cases pass"); }
+    test "ruby.dat" { expect(run_tree_file("ruby.dat")).should_be("all 21 cases pass"); }
+    test "scriptdata01.dat" { expect(run_tree_file("scriptdata01.dat")).should_be("all 26 cases pass"); }
+    test "search-element.dat" { expect(run_tree_file("search-element.dat")).should_be("all 3 cases pass"); }
+    test "svg.dat" { expect(run_tree_file("svg.dat")).should_be("all 8 cases pass"); }
+    test "tables01.dat" { expect(run_tree_file("tables01.dat")).should_be("all 19 cases pass"); }
+    test "template.dat" { expect(run_tree_file("template.dat")).should_be("all 112 cases pass"); }
+    test "tests_innerHTML_1.dat" { expect(run_tree_file("tests_innerHTML_1.dat")).should_be("all 81 cases pass"); }
+    test "tricky01.dat" { expect(run_tree_file("tricky01.dat")).should_be("all 9 cases pass"); }
+    test "webkit01.dat" { expect(run_tree_file("webkit01.dat")).should_be("all 52 cases pass"); }
+    test "webkit02.dat" { expect(run_tree_file("webkit02.dat")).should_be("all 34 cases pass, 1 need scripting"); }
+}

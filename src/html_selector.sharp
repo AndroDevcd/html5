@@ -1,0 +1,38 @@
+mod html5;
+
+import ( std.io )
+
+/** a placeholder until the selectors are built: matches elements by tag name only */
+class html_selector {
+    private name : string;
+
+    private html_selector(name: string) {
+        self->name = name;
+    }
+
+    /** the compiled form of `text` */
+    static def compile(text: string) : html_selector {
+        return new html_selector(text);
+    }
+
+    /** every element below `root` that matches, in document order */
+    def select(root: html_node) : list<html_element> {
+        result := new list<html_element>();
+        foreach(e in root.descendants()) {
+            if(e.tag_name == name) {
+                result.add(e);
+            }
+        }
+        return result;
+    }
+
+    /** the first element below `root` that matches, or null */
+    def first(root: html_node) : html_element? {
+        foreach(e in root.descendants()) {
+            if(e.tag_name == name) {
+                return e;
+            }
+        }
+        return null;
+    }
+}

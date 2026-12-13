@@ -1,0 +1,559 @@
+mod html5;
+
+import ( std.io )
+
+/**
+ * The stack of open elements of the tree builder (the standard's "stack of open elements"): the elements whose
+ * end tag has not been seen, the root <html> at the bottom. Besides push and pop it answers the questions the
+ * insertion modes ask - "is there a <p> in button scope?", "pop until a <table> is popped", "clear back to a
+ * table row context" - and generates implied end tags.
+ *
+ * Positions are indexes into `items`, 0 the bottom. Searches by tag number look at HTML elements only, as the
+ * standard's do; a search by name takes the namespace.
+ */
+class html_open_elements {
+    /** the open elements, bottom first */
+    items : list<html_element> = new list<html_element>();
+    /** how many of them are HTML <template> elements */
+    template_count : _int64 = 0;
+
+    /** the element on top, or null when the stack is empty */
+    def current() : html_element? {
+        if(items.size() == 0) {
+            return null;
+        }
+        return items.last();
+    }
+
+    /** the tag number of the element on top, or -1 when the stack is empty */
+    def current_tag() : _int64 {
+        if(items.size() == 0) {
+            return 0 - 1;
+        }
+        return items.last().tag;
+    }
+
+    /** how many elements are open */
+    def size() : _int64 {
+        return items.size();
+    }
+
+    /** the index of the top element, -1 when empty */
+    def top() : _int64 {
+        return items.size() - 1;
+    }
+
+    def at(index: _int64) : html_element {
+        return items.at(index);
+    }
+
+    def push(element: html_element) {
+        items.add(element);
+        if(element.tag == html_tags.template && element.namespace == html_namespace.html) {
+            template_count++;
+        }
+    }
+
+    /** take the top element off; returns it (null for an empty stack) */
+    def pop() : html_element? {
+        if(items.size() == 0) {
+            return null;
+        }
+        popped := items.pop_last();
+        if(popped.tag == html_tags.template && popped.namespace == html_namespace.html && template_count > 0) {
+            template_count--;
+        }
+        return popped;
+    }
+
+    /** the index of `element`, or -1 */
+    def index_of(element: html_element) : _int64 {
+        for(k : _int64 = items.size() - 1; k >= 0; k--) {
+            if((items.at(k) as object) == (element as object)) {
+                return k;
+            }
+        }
+        return 0 - 1;
+    }
+
+    def contains(element: html_element) : bool {
+        return index_of(element) >= 0;
+    }
+
+    /** the index of the topmost HTML element with this tag, or -1 */
+    def index_of_topmost(tag: _int64) : _int64 {
+        for(k : _int64 = items.size() - 1; k >= 0; k--) {
+            e := items.at(k);
+            if(e.tag == tag && e.namespace == html_namespace.html) {
+                return k;
+            }
+        }
+        return 0 - 1;
+    }
+
+    /** the index of the topmost HTML element with any of these tags, or -1 */
+    def index_of_topmost_of(tags: _int64[]) : _int64 {
+        for(k : _int64 = items.size() - 1; k >= 0; k--) {
+            e := items.at(k);
+            if(e.namespace == html_namespace.html) {
+                foreach(t in tags) {
+                    if(e.tag == t) {
+                        return k;
+                    }
+                }
+            }
+        }
+        return 0 - 1;
+    }
+
+    /** the index of the topmost element in namespace `ns` named `name`, or -1 */
+    def index_of_topmost_by_name(ns: _int64, name: string) : _int64 {
+        for(k : _int64 = items.size() - 1; k >= 0; k--) {
+            e := items.at(k);
+            if(e.namespace == ns && e.tag_name == name) {
+                return k;
+            }
+        }
+        return 0 - 1;
+    }
+
+    /** the index of the topmost HTML element, or -1 */
+    def index_of_topmost_html() : _int64 {
+        k : _int64 = items.size() - 1;
+        while(k >= 0 && items.at(k).namespace != html_namespace.html) {
+            k--;
+        }
+        return k;
+    }
+
+    /** the class bits of an open element: the HTML table for HTML elements, special + list item boundary + scope for the foreign ones the standard names */
+    private static def classes_of(e: html_element) : _int64 {
+        if(e.namespace == html_namespace.html) {
+            return html_tags.flags_of(e.tag);
+        }
+        if(html_tags.is_special(e.tag, e.namespace)) {
+            bits : _int64 = html_tags.special | html_tags.list_item_boundary;
+            if(html_tags.bounds_scope(e.tag, e.namespace)) {
+                bits = bits | html_tags.scope | html_tags.list_item_scope | html_tags.button_scope;
+            }
+            return bits;
+        }
+        return 0;
+    }
+
+    /** true when a special element is open above index `idx` */
+    def has_special_above(idx: _int64) : bool {
+        for(k : _int64 = items.size() - 1; k > idx; k--) {
+            if((classes_of(items.at(k)) & html_tags.special) != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** true when a special element other than address, div and p is open above index `idx` */
+    def has_list_item_boundary_above(idx: _int64) : bool {
+        for(k : _int64 = items.size() - 1; k > idx; k--) {
+            if((classes_of(items.at(k)) & html_tags.list_item_boundary) != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** pop until only `count` elements are left */
+    def shorten_to(count: _int64) {
+        while(items.size() > count) {
+            pop();
+        }
+    }
+
+    /** pop elements until an HTML element with this tag has been popped (everything, when there is none) */
+    def pop_until_tag_popped(tag: _int64) {
+        idx : _int64 = index_of_topmost(tag);
+        if(idx < 0) {
+            idx = 0;
+        }
+        shorten_to(idx);
+    }
+
+    def pop_until_element_popped(element: html_element) {
+        idx : _int64 = index_of(element);
+        if(idx < 0) {
+            idx = 0;
+        }
+        shorten_to(idx);
+    }
+
+    def pop_until_numbered_header_popped() {
+        idx : _int64 = index_of_topmost_of(numbered_headers());
+        if(idx < 0) {
+            idx = 0;
+        }
+        shorten_to(idx);
+    }
+
+    def pop_until_table_cell_popped() {
+        idx : _int64 = index_of_topmost_of(new _int64[] { html_tags.td, html_tags.th });
+        if(idx < 0) {
+            idx = 0;
+        }
+        shorten_to(idx);
+    }
+
+    /** pop everything but the root <html> */
+    def pop_all_up_to_html() {
+        template_count = 0;
+        shorten_to(1);
+    }
+
+    def clear_back_to_table_context() {
+        shorten_to(index_of_topmost_of(new _int64[] { html_tags.table, html_tags.template, html_tags.html }) + 1);
+    }
+
+    def clear_back_to_table_body_context() {
+        shorten_to(index_of_topmost_of(new _int64[] { html_tags.tbody, html_tags.tfoot, html_tags.thead, html_tags.template, html_tags.html }) + 1);
+    }
+
+    def clear_back_to_table_row_context() {
+        shorten_to(index_of_topmost_of(new _int64[] { html_tags.tr, html_tags.template, html_tags.html }) + 1);
+    }
+
+    /** take `element` out of the stack wherever it is */
+    def remove(element: html_element) {
+        idx : _int64 = index_of(element);
+        if(idx >= 0) {
+            remove_at(idx);
+        }
+    }
+
+    def remove_at(idx: _int64) {
+        if(idx == items.size() - 1) {
+            pop();
+            return;
+        }
+        e := items.at(idx);
+        if(e.tag == html_tags.template && e.namespace == html_namespace.html && template_count > 0) {
+            template_count--;
+        }
+        items.remove_at(idx);
+    }
+
+    /** put `replacement` where `old` is */
+    def replace(old: html_element, replacement: html_element) {
+        idx : _int64 = index_of(old);
+        if(idx >= 0) {
+            items.put(idx, replacement);
+        }
+    }
+
+    /** the adoption agency's last step: the formatting element at `formatting_idx` leaves the stack and `element` goes directly above the furthest block at `furthest_block_idx` */
+    def replace_formatting_element(formatting_idx: _int64, furthest_block_idx: _int64, element: html_element) {
+        items.remove_at(formatting_idx);
+        items.insert(furthest_block_idx, element);
+    }
+
+    /** the <body> when it is properly nested (second on the stack), else null */
+    def properly_nested_body() : html_element? {
+        if(items.size() >= 2 && items.at(1).tag == html_tags.body) {
+            return items.at(1);
+        }
+        return null;
+    }
+
+    /** the element below `element` on the stack, or null */
+    def common_ancestor(element: html_element) : html_element? {
+        idx : _int64 = index_of(element);
+        if(idx <= 0) {
+            return null;
+        }
+        return items.at(idx - 1);
+    }
+
+    def is_root_html_current() : bool {
+        return items.size() == 1 && items.at(0).tag == html_tags.html;
+    }
+
+    /**
+     * The standard's "has an element in scope": true when an HTML element with tag `tag` (or any of `tags`, when
+     * given; and the very element `element`, when given) is open above every element whose class has `scope_bits`.
+     */
+    private def scan_scope(tag: _int64, tags: _int64[]?, scope_bits: _int64, element: html_element?) : bool {
+        for(k : _int64 = items.size() - 1; k >= 0; k--) {
+            e := items.at(k);
+            bits : _int64 = classes_of(e);
+            if(e.namespace == html_namespace.html) {
+                matches : bool = false;
+                if(tags != null) {
+                    foreach(t in tags!!) {
+                        if(e.tag == t) {
+                            matches = true;
+                        }
+                    }
+                } else {
+                    matches = e.tag == tag;
+                }
+                if(matches && (element == null || (e as object) == (element!! as object))) {
+                    return true;
+                }
+            }
+            if((bits & scope_bits) != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    def has_in_scope(tag: _int64) : bool {
+        return scan_scope(tag, null, html_tags.scope, null);
+    }
+
+    /** only `element` itself (an element with tag `tag`) counts */
+    def has_element_in_scope(tag: _int64, element: html_element) : bool {
+        return scan_scope(tag, null, html_tags.scope, element);
+    }
+
+    def has_in_list_item_scope(tag: _int64) : bool {
+        return scan_scope(tag, null, html_tags.list_item_scope, null);
+    }
+
+    def has_in_button_scope(tag: _int64) : bool {
+        return scan_scope(tag, null, html_tags.button_scope, null);
+    }
+
+    def has_numbered_header_in_scope() : bool {
+        return scan_scope(0, numbered_headers(), html_tags.scope, null);
+    }
+
+    def has_in_table_scope(tag: _int64) : bool {
+        return scan_scope(tag, null, html_tags.table_scope, null);
+    }
+
+    def has_table_body_context_in_table_scope() : bool {
+        return scan_scope(0, new _int64[] { html_tags.tbody, html_tags.tfoot, html_tags.thead }, html_tags.table_scope, null);
+    }
+
+    def has_in_select_scope(tag: _int64) : bool {
+        for(k : _int64 = items.size() - 1; k >= 0; k--) {
+            e := items.at(k);
+            if(e.namespace != html_namespace.html) {
+                continue;
+            }
+            if(e.tag == tag) {
+                return true;
+            }
+            if(e.tag != html_tags.option && e.tag != html_tags.optgroup) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static def numbered_headers() : _int64[] {
+        return new _int64[] { html_tags.h1, html_tags.h2, html_tags.h3, html_tags.h4, html_tags.h5, html_tags.h6 };
+    }
+
+    /** pop dd, dt, li, optgroup, option, p, rb, rp, rt, rtc while one is on top */
+    def generate_implied_end_tags() {
+        while(items.size() > 0) {
+            e := items.last();
+            if(e.namespace == html_namespace.html && html_tags.has(e.tag, html_tags.implied_end)) {
+                pop();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /** the same, with caption, colgroup, tbody, td, tfoot, th, thead, tr as well */
+    def generate_implied_end_tags_thoroughly() {
+        while(items.size() > 0) {
+            e := items.last();
+            if(e.namespace == html_namespace.html && html_tags.has(e.tag, html_tags.implied_end_thorough)) {
+                pop();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /** the thorough list without `excluded` */
+    def generate_implied_end_tags_except(excluded: _int64) {
+        while(items.size() > 0) {
+            e := items.last();
+            if(e.namespace == html_namespace.html && e.tag != excluded && html_tags.has(e.tag, html_tags.implied_end_thorough)) {
+                pop();
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+/** one entry of the list of active formatting elements: an element with the token that made it, or a marker */
+class html_formatting_entry {
+    /** true for a marker (set when a td, th, caption, applet, object, marquee or template opens) */
+    marker : bool;
+    /** the element (null for a marker) */
+    element : html_element? = null;
+    /** the start tag the element came from (null for a marker); the adoption agency makes new elements from it */
+    token : html_token? = null;
+
+    html_formatting_entry(marker: bool) {
+        self->marker = marker;
+    }
+}
+
+/**
+ * The list of active formatting elements of the tree builder (<a>, <b>, <i>, <font> ...): the elements that are
+ * reopened when text follows a misnested end tag, with markers at the points the standard sets them, and the
+ * "Noah's Ark" rule (at most three equal elements after the last marker).
+ *
+ * Entries are oldest first; `newest()` is the last one.
+ */
+class html_formatting_list {
+    /** the entries, oldest first */
+    entries : list<html_formatting_entry> = new list<html_formatting_entry>();
+    /** the adoption agency's bookmark: the entry after which the new element goes */
+    bookmark : html_formatting_entry? = null;
+
+    def size() : _int64 {
+        return entries.size();
+    }
+
+    /** a marker at the end */
+    def insert_marker() {
+        entries.add(new html_formatting_entry(true));
+    }
+
+    /** `element` (made by `token`) at the end, after the Noah's Ark rule has removed the oldest of three equal ones */
+    def push_element(element: html_element, token: html_token) {
+        same : _int64 = 0;
+        oldest_same : html_formatting_entry? = null;
+        for(k : _int64 = entries.size() - 1; k >= 0; k--) {
+            entry := entries.at(k);
+            if(entry.marker) {
+                break;
+            }
+            if(is_same_kind(entry.element!!, entry.token!!, element, token)) {
+                same++;
+                oldest_same = entry;
+            }
+        }
+        if(same >= 3 && oldest_same != null) {
+            remove_entry(oldest_same!!);
+        }
+        entry := new html_formatting_entry(false);
+        entry.element = element;
+        entry.token = token;
+        entries.add(entry);
+    }
+
+    /** the same tag name, namespace and set of attributes (names and values, in any order) */
+    private static def is_same_kind(a: html_element, a_token: html_token, b: html_element, b_token: html_token) : bool {
+        if(a.namespace != b.namespace || a_token.name != b_token.name) {
+            return false;
+        }
+        if(a_token.attributes.size() != b_token.attributes.size()) {
+            return false;
+        }
+        foreach(x in a_token.attributes) {
+            found : bool = false;
+            foreach(y in b_token.attributes) {
+                if(x.name == y.name && x.value == y.value && x.namespace == y.namespace) {
+                    found = true;
+                }
+            }
+            if(!found) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** `element` goes right after the bookmark (at the end when there is none); the bookmark is released */
+    def insert_after_bookmark(element: html_element, token: html_token) {
+        entry := new html_formatting_entry(false);
+        entry.element = element;
+        entry.token = token;
+        at : _int64 = entries.size();
+        if(bookmark != null) {
+            idx : _int64 = index_of_entry(bookmark!!);
+            if(idx >= 0) {
+                at = idx + 1;
+            }
+        }
+        bookmark = null;
+        entries.insert(at, entry);
+    }
+
+    private def index_of_entry(entry: html_formatting_entry) : _int64 {
+        for(k : _int64 = entries.size() - 1; k >= 0; k--) {
+            if((entries.at(k) as object) == (entry as object)) {
+                return k;
+            }
+        }
+        return 0 - 1;
+    }
+
+    /** take `entry` out (nothing happens when it is not in the list any more) */
+    def remove_entry(entry: html_formatting_entry) {
+        idx : _int64 = index_of_entry(entry);
+        if(idx >= 0) {
+            entries.remove_at(idx);
+        }
+    }
+
+    /** the entry now stands for `element` */
+    def replace_element(entry: html_formatting_entry, element: html_element) {
+        entry.element = element;
+    }
+
+    /** remove the entries back to and including the last marker */
+    def clear_to_last_marker() {
+        while(entries.size() > 0) {
+            entry := entries.pop_last();
+            if(entry.marker) {
+                break;
+            }
+        }
+    }
+
+    /** the newest entry after the last marker whose element is named `name`, or null */
+    def entry_in_scope_with_name(name: string) : html_formatting_entry? {
+        for(k : _int64 = entries.size() - 1; k >= 0; k--) {
+            entry := entries.at(k);
+            if(entry.marker) {
+                return null;
+            }
+            if(entry.token!!.name == name) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /** the entry of `element`, or null when it is not in the list */
+    def entry_of(element: html_element) : html_formatting_entry? {
+        for(k : _int64 = entries.size() - 1; k >= 0; k--) {
+            entry := entries.at(k);
+            if(!entry.marker && (entry.element!! as object) == (element as object)) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /** the entries after the last marker, oldest first */
+    def entries_after_last_marker() : list<html_formatting_entry> {
+        result := new list<html_formatting_entry>();
+        start : _int64 = entries.size();
+        while(start > 0 && !entries.at(start - 1).marker) {
+            start--;
+        }
+        for(k : _int64 = start; k < entries.size(); k++) {
+            result.add(entries.at(k));
+        }
+        return result;
+    }
+}

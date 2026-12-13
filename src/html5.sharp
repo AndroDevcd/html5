@@ -2,6 +2,64 @@ mod html5;
 
 import ( std.io )
 
-/** the entry point (filled in with the tree builder) */
+/**
+ * HTML5 in one place: parse a page the way a browser does, walk and query the tree, write it back.
+ *
+ *     doc := html5.parse(text);                                // an html_document
+ *     links := doc.select("article a[href]");                  // CSS selectors: a list of elements
+ *     title := doc.first("title");                             // one element or null
+ *     foreach(a in links) { println(a.attribute("href") + " " + a.text()); }
+ *     frag := html5.parse_fragment("<td>1<td>2", "tr");        // fragment parsing with its context element
+ *     doc.to_html()                                            // the serializer
+ *
+ * The parser is the WHATWG HTML Standard's: the tokenizer with its states and character references, the tree
+ * builder with its insertion modes, the adoption agency algorithm for misnested formatting tags, foster parenting
+ * of misplaced table content, implied tags and end tags, quirks modes, SVG and MathML content - so broken markup
+ * gives the tree a browser builds. It passes the html5lib tokenizer and tree-construction suites. Scripting is
+ * treated as off (<noscript> holds elements), and nothing runs: no scripts, no fetching.
+ *
+ * Elements know their namespace (`html_namespace.html`, `.svg`, `.mathml`), text is read in one call
+ * (`e.text()`), attributes in one (`e.attribute("href")`), and a selector is compiled once by `html_selector`
+ * when it is used again and again.
+ *
+ * Java's analogue is jsoup, Python's is html5lib / BeautifulSoup with the html5lib parser, Go's is
+ * golang.org/x/net/html (with a selector library such as cascadia), JavaScript's is parse5 with css-select,
+ * which this is a port of.
+ *
+ * Everything is static.
+ */
 class html5 {
+    /** the document of `text`, as a browser would build it */
+    static def parse(text: string) : html_document {
+        return html_tree_builder.parse(text);
+    }
+
+    /** the document of the file `source` (read as UTF-8) */
+    static def load(source: file) : html_document {
+        return html_tree_builder.parse(source.read_text());
+    }
+
+    /**
+     * The nodes of `text` parsed as if they stood inside an element named `context` (an HTML element: "div", "tr",
+     * "template" ...): the HTML fragment parsing algorithm, which is what setting innerHTML does. The result is an
+     * html_fragment holding the nodes.
+     */
+    static def parse_fragment(text: string, context: string) : html_fragment {
+        return html_tree_builder.parse_fragment(text, new html_element(context, html_namespace.html));
+    }
+
+    /** fragment parsing with any element as the context (one in SVG or MathML, or one with attributes that matter, like a <template>) */
+    static def parse_fragment(text: string, context: html_element) : html_fragment {
+        return html_tree_builder.parse_fragment(text, context);
+    }
+
+    /** `node` as HTML (the same as node.to_html()) */
+    static def serialize(node: html_node) : string {
+        return html_serializer.outer(node);
+    }
+
+    /** a compiled selector, to be used many times: `s := html5.selector("a[href]"); s.select(doc)` */
+    static def selector(text: string) : html_selector {
+        return html_selector.compile(text);
+    }
 }

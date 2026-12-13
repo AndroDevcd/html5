@@ -1,0 +1,509 @@
+mod html5;
+
+import ( std.io )
+
+/**
+ * A node of a parsed HTML tree. The six kinds are the classes below it: html_document, html_fragment,
+ * html_element, html_text, html_comment and html_doctype. What every node has is here: its parent, its child
+ * nodes, its text, and the way back to HTML.
+ *
+ *     doc := html5.parse("<p>Hello <b>world</b></p>");
+ *     p := doc.first("p")!!;
+ *     p.text()                      "Hello world"
+ *     p.children().size()           1          (the <b>; children() are the elements, nodes() every node)
+ *     p.to_html()                   "<p>Hello <b>world</b></p>"
+ *     p.inner_html()                "Hello <b>world</b>"
+ *     p.parent()                    the <body>
+ *
+ * The tree can be changed (`append`, `insert_before`, `remove`), which is what the parser itself does; the
+ * objects are not thread safe.
+ *
+ * Java's analogue is jsoup's Node / Element, Python's is BeautifulSoup's Tag, Go's is golang.org/x/net/html's
+ * Node.
+ */
+class html_node {
+    /** the node this one is a child of, or null for a document, a fragment or a detached node */
+    parent_node : html_node? = null;
+    /** the child nodes, in order (elements, text, comments; a document also its doctype) */
+    child_nodes : list<html_node> = new list<html_node>();
+
+    /** which kind of node: "document", "fragment", "element", "text", "comment" or "doctype" */
+    def kind() : string;
+
+    /** all child nodes */
+    def nodes() : list<html_node> {
+        return child_nodes;
+    }
+
+    /** the child nodes that are elements */
+    def children() : list<html_element> {
+        result := new list<html_element>();
+        foreach(n in child_nodes) {
+            if(n is html_element) {
+                result.add(n as html_element);
+            }
+        }
+        return result;
+    }
+
+    /** the parent when it is an element, else null (the parent of <html> is the document) */
+    def parent() : html_element? {
+        p := parent_node;
+        if(p != null && p!! is html_element) {
+            return p!! as html_element;
+        }
+        return null;
+    }
+
+    /** the first child node, or null */
+    def first_child() : html_node? {
+        if(child_nodes.size() == 0) {
+            return null;
+        }
+        return child_nodes.at(0);
+    }
+
+    /** the last child node, or null */
+    def last_child() : html_node? {
+        if(child_nodes.size() == 0) {
+            return null;
+        }
+        return child_nodes.last();
+    }
+
+    /** the position of this node among its parent's child nodes, or -1 */
+    def index() : _int64 {
+        p := parent_node;
+        if(p == null) {
+            return 0 - 1;
+        }
+        kids := p!!.child_nodes;
+        for(k : _int64 = 0; k < kids.size(); k++) {
+            if((kids.at(k) as object) == (self as object)) {
+                return k;
+            }
+        }
+        return 0 - 1;
+    }
+
+    /** the element after this node among its parent's children, or null */
+    def next_element() : html_element? {
+        p := parent_node;
+        if(p == null) {
+            return null;
+        }
+        kids := p!!.child_nodes;
+        for(k : _int64 = index() + 1; k < kids.size(); k++) {
+            if(kids.at(k) is html_element) {
+                return kids.at(k) as html_element;
+            }
+        }
+        return null;
+    }
+
+    /** the element before this node among its parent's children, or null */
+    def previous_element() : html_element? {
+        p := parent_node;
+        if(p == null) {
+            return null;
+        }
+        kids := p!!.child_nodes;
+        for(k : _int64 = index() - 1; k >= 0; k--) {
+            if(kids.at(k) is html_element) {
+                return kids.at(k) as html_element;
+            }
+        }
+        return null;
+    }
+
+    /** add `child` as the last child node (taking it out of its old parent first). Returns this node. */
+    def append(child: html_node) : self {
+        child.detach();
+        child.parent_node = self;
+        child_nodes.add(child);
+        return self;
+    }
+
+    /** add `child` before the child node `before` (at the end when `before` is not a child). Returns this node. */
+    def insert_before(child: html_node, before: html_node) : self {
+        child.detach();
+        at : _int64 = before.index();
+        if((before.parent_node as object) != (self as object) || at < 0) {
+            child.parent_node = self;
+            child_nodes.add(child);
+            return self;
+        }
+        child.parent_node = self;
+        child_nodes.insert(at, child);
+        return self;
+    }
+
+    /** take this node out of its parent (nothing happens when it has none) */
+    def detach() {
+        p := parent_node;
+        if(p == null) {
+            return;
+        }
+        at : _int64 = index();
+        if(at >= 0) {
+            p!!.child_nodes.remove_at(at);
+        }
+        parent_node = null;
+    }
+
+    /** remove the child node `child` */
+    def remove(child: html_node) {
+        if((child.parent_node as object) == (self as object)) {
+            child.detach();
+        }
+    }
+
+    /** the text of this node and everything below it, in document order (comments left out; a template's content included) */
+    def text() : string {
+        out := new char_buffer(256);
+        collect_text(self, out);
+        return out.build();
+    }
+
+    private static def collect_text(node: html_node, out: char_buffer) {
+        if(node is html_text) {
+            out.append((node as html_text).data);
+            return;
+        }
+        if(node is html_element) {
+            content := (node as html_element).template_content;
+            if(content != null) {
+                collect_text(content!!, out);
+            }
+        }
+        foreach(n in node.child_nodes) {
+            collect_text(n, out);
+        }
+    }
+
+    /** this node as HTML (for an element: with its own tags; for a document or a fragment: its children) */
+    def to_html() : string {
+        return html_serializer.outer(self);
+    }
+
+    /** the HTML of the child nodes alone (for a template, of its content) */
+    def inner_html() : string {
+        return html_serializer.inner(self);
+    }
+
+    /** every element below this node that matches the CSS selector `selector`, in document order */
+    def select(selector: string) : list<html_element> {
+        return html_selector.compile(selector).select(self);
+    }
+
+    /** the first element below this node that matches `selector`, or null */
+    def first(selector: string) : html_element? {
+        return html_selector.compile(selector).first(self);
+    }
+
+    /** every element below this node, in document order (template contents included) */
+    def descendants() : list<html_element> {
+        result := new list<html_element>();
+        collect_elements(self, result);
+        return result;
+    }
+
+    private static def collect_elements(node: html_node, result: list<html_element>) {
+        foreach(n in node.child_nodes) {
+            if(n is html_element) {
+                e := n as html_element;
+                result.add(e);
+                content := e.template_content;
+                if(content != null) {
+                    collect_elements(content!!, result);
+                }
+            }
+            collect_elements(n, result);
+        }
+    }
+}
+
+/**
+ * The document: the root of a parsed page. Its child nodes are the doctype (if any), comments outside the root,
+ * and the <html> element.
+ *
+ *     doc := html5.parse(text);
+ *     doc.root()        the <html> element        doc.head()   doc.body()   doc.title()
+ *     doc.mode          "no-quirks", "quirks" or "limited-quirks": what the doctype decided
+ *     doc.doctype()     the html_doctype or null
+ */
+class html_document base html_node {
+    /** "no-quirks", "quirks" or "limited-quirks" */
+    mode : string = "no-quirks";
+
+    override def kind() : string { return "document"; }
+
+    /** the <html> element, or null for a document without one (only when built by hand) */
+    def root() : html_element? {
+        foreach(n in child_nodes) {
+            if(n is html_element) {
+                return n as html_element;
+            }
+        }
+        return null;
+    }
+
+    /** the doctype node, or null */
+    def doctype() : html_doctype? {
+        foreach(n in child_nodes) {
+            if(n is html_doctype) {
+                return n as html_doctype;
+            }
+        }
+        return null;
+    }
+
+    /** the <head> element (the parser always makes one), or null */
+    def head() : html_element? {
+        return child_named(root(), "head");
+    }
+
+    /** the <body> element (the parser always makes one unless the document is a frameset), or null */
+    def body() : html_element? {
+        return child_named(root(), "body");
+    }
+
+    /** the text of the <title> element in the head, "" when there is none */
+    def title() : string {
+        t := child_named(head(), "title");
+        if(t == null) {
+            return "";
+        }
+        return t!!.text();
+    }
+
+    private static def child_named(parent: html_element?, name: string) : html_element? {
+        if(parent == null) {
+            return null;
+        }
+        foreach(n in parent!!.child_nodes) {
+            if(n is html_element) {
+                e := n as html_element;
+                if(e.tag_name == name && e.namespace == html_namespace.html) {
+                    return e;
+                }
+            }
+        }
+        return null;
+    }
+}
+
+/**
+ * A document fragment: the result of `html5.parse_fragment`, and the content of a <template> element. It has
+ * child nodes and no parent.
+ *
+ *     frag := html5.parse_fragment("<li>one<li>two", "ul");
+ *     frag.children().size()        2
+ *     frag.to_html()                "<li>one</li><li>two</li>"
+ */
+class html_fragment base html_node {
+    override def kind() : string { return "fragment"; }
+}
+
+/**
+ * An element: a name, a namespace, attributes and children.
+ *
+ *     a := doc.first("a[href]")!!;
+ *     a.name()                        "a"
+ *     a.attribute("href")             the value, or null when the attribute is missing
+ *     a.has_attribute("href")         true
+ *     a.attribute_or("title", "")     the value or a fallback
+ *     a.id()   a.classes()   a.has_class("nav")
+ *     a.namespace                     html_namespace.html / .svg / .mathml;  a.namespace_name() is "html", "svg" or "mathml"
+ *     a.text()   a.to_html()   a.inner_html()   a.children()   a.parent()
+ *
+ * Names of HTML elements are lower case; SVG names keep their case ("foreignObject"). A <template> element keeps
+ * its children in `template_content`, a fragment, as the DOM does (its own child_nodes stay empty).
+ */
+class html_element base html_node {
+    /** the tag name, lower case for HTML */
+    tag_name : string;
+    /** html_namespace.html, .svg or .mathml */
+    namespace : _int64;
+    /** the attributes in document order; a name occurs once */
+    attributes : list<html_attribute>;
+    /** the number of the tag name in html_tags (unknown for a name the parser has no rule for); what the parser works with */
+    tag : _int64 = 0;
+    /** the content of a <template> element; null for every other element */
+    template_content : html_fragment? = null;
+
+    /** an element with these attributes (the list is kept, not copied) */
+    html_element(name: string, namespace: _int64, attributes: list<html_attribute>) {
+        self->tag_name = name;
+        self->namespace = namespace;
+        self->attributes = attributes;
+        tag = html_tags.id_of(name);
+    }
+
+    /** an element without attributes */
+    html_element(name: string, namespace: _int64) {
+        self->tag_name = name;
+        self->namespace = namespace;
+        attributes = new list<html_attribute>();
+        tag = html_tags.id_of(name);
+    }
+
+    override def kind() : string { return "element"; }
+
+    /** the tag name */
+    def name() : string {
+        return tag_name;
+    }
+
+    /** "html", "svg" or "mathml" */
+    def namespace_name() : string {
+        return html_namespace.name_of(namespace);
+    }
+
+    /** the value of attribute `name`, or null when there is none */
+    def attribute(name: string) : string? {
+        foreach(a in attributes) {
+            if(a.name == name) {
+                return a.value;
+            }
+        }
+        return null;
+    }
+
+    /** the value of attribute `name`, or `fallback` when there is none */
+    def attribute_or(name: string, fallback: string) : string {
+        foreach(a in attributes) {
+            if(a.name == name) {
+                return a.value;
+            }
+        }
+        return fallback;
+    }
+
+    /** true when the element has attribute `name` (with any value, also "") */
+    def has_attribute(name: string) : bool {
+        foreach(a in attributes) {
+            if(a.name == name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** set attribute `name` to `value` (added when missing). Returns this element. */
+    def set_attribute(name: string, value: string) : self {
+        foreach(a in attributes) {
+            if(a.name == name) {
+                a.value = value;
+                return self;
+            }
+        }
+        attributes.add(new html_attribute(name, value));
+        return self;
+    }
+
+    /** remove attribute `name` if there is one. Returns this element. */
+    def remove_attribute(name: string) : self {
+        for(k : _int64 = 0; k < attributes.size(); k++) {
+            if(attributes.at(k).name == name) {
+                attributes.remove_at(k);
+                return self;
+            }
+        }
+        return self;
+    }
+
+    /** the id attribute, or "" */
+    def id() : string {
+        return attribute_or("id", "");
+    }
+
+    /** the words of the class attribute */
+    def classes() : list<string> {
+        result := new list<string>();
+        value := attribute("class");
+        if(value == null) {
+            return result;
+        }
+        foreach(word in io_strings.split(value!!, ' ')) {
+            w := io_strings.trim(word);
+            if(w != "") {
+                // tabs and line ends separate classes too
+                foreach(part in io_strings.split(w, 9)) {
+                    foreach(piece in io_strings.split(part, 10)) {
+                        if(piece != "") {
+                            result.add(piece);
+                        }
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    /** true when the class attribute has the word `wanted` */
+    def has_class(wanted: string) : bool {
+        foreach(c in classes()) {
+            if(c == wanted) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** true for an HTML element with this name */
+    def is_html(wanted: string) : bool {
+        return namespace == html_namespace.html && tag_name == wanted;
+    }
+}
+
+/**
+ * A text node. Adjacent text is one node; character references are already decoded.
+ *
+ *     t := p.nodes().at(0) as html_text;
+ *     t.data                 "Hello "
+ */
+class html_text base html_node {
+    /** the characters */
+    data : string;
+
+    html_text(data: string) {
+        self->data = data;
+    }
+
+    override def kind() : string { return "text"; }
+}
+
+/**
+ * A comment: `<!-- data -->`. The data is what stands between the markers, blanks included.
+ */
+class html_comment base html_node {
+    /** the text between `<!--` and `-->` */
+    data : string;
+
+    html_comment(data: string) {
+        self->data = data;
+    }
+
+    override def kind() : string { return "comment"; }
+}
+
+/**
+ * The doctype of a document: `<!DOCTYPE html>` has the name "html" and empty identifiers.
+ */
+class html_doctype base html_node {
+    /** the name, lower case ("html") */
+    name : string;
+    /** the public identifier, "" when there is none */
+    public_id : string;
+    /** the system identifier, "" when there is none */
+    system_id : string;
+
+    html_doctype(name: string, public_id: string, system_id: string) {
+        self->name = name;
+        self->public_id = public_id;
+        self->system_id = system_id;
+    }
+
+    override def kind() : string { return "doctype"; }
+}
