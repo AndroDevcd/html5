@@ -1,0 +1,218 @@
+mod html5_tests_tokenizer;
+
+import ( std.testing, std.io, std.data, std.text, html5 )
+
+/**
+ * The tokenizer against html5lib-tests/tokenizer: one test per .test file, every case run in each of its initial
+ * states, the tokens compared with the expected ones (parse errors are not compared). A failing case is reported
+ * by its description and state. xmlViolation.test is left out: it describes an XML-coercion mode that is not
+ * part of the HTML tokenizer.
+ */
+
+@embed_dir("data/tokenizer", "*.test")
+class tokenizer_files { }
+
+/** collects the tokens of one run; adjacent character runs are joined, as the test format asks */
+class token_collector : html_token_sink {
+    tokens : list<html_token> = new list<html_token>();
+
+    override def on_token(token: html_token) {
+        if(token.is_character_run() && tokens.size() > 0 && tokens.last().is_character_run()) {
+            last := tokens.last();
+            last.data = last.data + token.data;
+            return;
+        }
+        if(token.kind != html_token.eof) {
+            tokens.add(token);
+        }
+    }
+}
+
+/** `\uXXXX` sequences in a double-escaped test string become their code points (a lone surrogate is kept as a three-byte sequence) */
+def unescape_double(text: string) : string {
+    d : _int8[] = text.data!!;
+    n : _int64 = sizeof(d);
+    out := new char_buffer(n);
+    i : _int64 = 0;
+    while(i < n) {
+        if(d[i] == '\\' && i + 5 < n + 0 && d[i + 1] == 'u') {
+            cp : _int64 = hex4(d, i + 2);
+            i += 6;
+            if(cp >= 0xD800 && cp <= 0xDBFF && i + 5 < n + 0 && d[i] == '\\' && d[i + 1] == 'u') {
+                low : _int64 = hex4(d, i + 2);
+                if(low >= 0xDC00 && low <= 0xDFFF) {
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                    i += 6;
+                }
+            }
+            html_tokenizer.append_code_point(out, cp);
+        } else {
+            out.append_char(d[i]);
+            i++;
+        }
+    }
+    return out.build();
+}
+
+def hex4(d: _int8[], at: _int64) : _int64 {
+    value : _int64 = 0;
+    for(k : _int64 = 0; k < 4; k++) {
+        c : _int64 = d[at + k];
+        digit : _int64 = 0;
+        if(c >= '0' && c <= '9') { digit = c - '0'; }
+        else if(c >= 'a' && c <= 'f') { digit = c - 'a' + 10; }
+        else { digit = c - 'A' + 10; }
+        value = value * 16 + digit;
+    }
+    return value;
+}
+
+/** the expected output with its strings unescaped (when the case is double escaped) and adjacent Character tokens joined */
+def normalize_expected(output: json_value, double_escaped: bool) : json_value {
+    result := json_value.new_array();
+    for(i : _int64 = 0; i < output.size(); i++) {
+        token := output.at(i);
+        kind := token.at(0).as_string();
+        copy := json_value.new_array();
+        copy.add_string(kind);
+        for(k : _int64 = 1; k < token.size(); k++) {
+            part := token.at(k);
+            if(part.is_string()) {
+                text := part.as_string();
+                if(double_escaped) { text = unescape_double(text); }
+                copy.add_string(text);
+            } else if(part.is_object()) {
+                attrs := json_value.new_object();
+                foreach(name in part.keys()) {
+                    value := part.member(name).as_string();
+                    if(double_escaped) { value = unescape_double(value); }
+                    attrs.put_string(name, value);
+                }
+                copy.add(attrs);
+            } else {
+                copy.add(part.deep_copy());
+            }
+        }
+        if(kind == "Character" && result.size() > 0 && result.at(result.size() - 1).at(0).as_string() == "Character") {
+            previous := result.at(result.size() - 1);
+            previous.put_at(1, json_value.of_string(previous.at(1).as_string() + copy.at(1).as_string()));
+        } else {
+            result.add(copy);
+        }
+    }
+    return result;
+}
+
+/** the tokens as the test format writes them */
+def tokens_as_json(tokens: list<html_token>) : json_value {
+    result := json_value.new_array();
+    foreach(t in tokens) {
+        row := json_value.new_array();
+        if(t.is_character_run()) {
+            row.add_string("Character");
+            row.add_string(t.data);
+        } else if(t.kind == html_token.start_tag) {
+            row.add_string("StartTag");
+            row.add_string(t.name);
+            attrs := json_value.new_object();
+            foreach(a in t.attributes) {
+                attrs.put_string(a.name, a.value);
+            }
+            row.add(attrs);
+            if(t.self_closing) {
+                row.add_bool(true);
+            }
+        } else if(t.kind == html_token.end_tag) {
+            row.add_string("EndTag");
+            row.add_string(t.name);
+        } else if(t.kind == html_token.comment) {
+            row.add_string("Comment");
+            row.add_string(t.data);
+        } else if(t.kind == html_token.doctype) {
+            row.add_string("DOCTYPE");
+            if(t.name_missing) { row.add_null(); } else { row.add_string(t.name); }
+            if(t.public_id == null) { row.add_null(); } else { row.add_string(t.public_id!!); }
+            if(t.system_id == null) { row.add_null(); } else { row.add_string(t.system_id!!); }
+            row.add_bool(!t.force_quirks);
+        }
+        result.add(row);
+    }
+    return result;
+}
+
+def state_named(name: string) : _int64 {
+    if(name == "PLAINTEXT state") { return html_tokenizer.plaintext; }
+    if(name == "RCDATA state") { return html_tokenizer.rcdata; }
+    if(name == "RAWTEXT state") { return html_tokenizer.rawtext; }
+    if(name == "Script data state") { return html_tokenizer.script_data; }
+    if(name == "CDATA section state") { return html_tokenizer.cdata_section; }
+    return html_tokenizer.data;
+}
+
+/** runs every case of one html5lib tokenizer file; the answer is "all N cases pass" or the failing cases */
+def run_tokenizer_file(file_name: string) : string {
+    text := fs_utils.read_text(tokenizer_files.files(), file_name);
+    cases := json.parse(text).member("tests");
+    failed := new list<string>();
+    total : _int64 = 0;
+    for(i : _int64 = 0; i < cases.size(); i++) {
+        c := cases.at(i);
+        description := c.member("description").as_string();
+        double_escaped : bool = c.bool_or("doubleEscaped", false);
+        input := c.member("input").as_string();
+        if(double_escaped) { input = unescape_double(input); }
+        expected := normalize_expected(c.member("output"), double_escaped);
+        states := new list<string>();
+        if(c.has("initialStates")) {
+            st := c.member("initialStates");
+            for(k : _int64 = 0; k < st.size(); k++) { states.add(st.at(k).as_string()); }
+        } else {
+            states.add("Data state");
+        }
+        foreach(state_name in states) {
+            total++;
+            collector := new token_collector();
+            tokenizer := new html_tokenizer(input, collector);
+            tokenizer.set_state(state_named(state_name));
+            if(c.has("lastStartTag")) {
+                tokenizer.last_start_tag = c.member("lastStartTag").as_string();
+            }
+            if(state_named(state_name) == html_tokenizer.cdata_section) {
+                tokenizer.allow_cdata = true;
+            }
+            failure : string = "";
+            try {
+                tokenizer.run();
+            } catch(e: exception) {
+                failure = " threw " + e.get_message();
+            }
+            actual := tokens_as_json(collector.tokens);
+            if(failure == "" && !actual.equals_value(expected)) {
+                failure = " expected " + json_writer.to_compact(expected) + " got " + json_writer.to_compact(actual);
+            }
+            if(failure != "") {
+                failed.add(file_name + " #" + i + " " + description + " [" + state_name + "]" + failure);
+            }
+        }
+    }
+    if(failed.size() == 0) {
+        return "all " + total + " cases pass";
+    }
+    return "" + failed.size() + " of " + total + " cases fail:\n" + io_strings.join(failed, "\n");
+}
+
+tests "html5.tokenizer" {
+    test "test1.test" { expect(run_tokenizer_file("test1.test")).should_be("all 69 cases pass"); }
+    test "test2.test" { expect(run_tokenizer_file("test2.test")).should_be("all 45 cases pass"); }
+    test "test3.test" { expect(run_tokenizer_file("test3.test")).should_be("all 1786 cases pass"); }
+    test "test4.test" { expect(run_tokenizer_file("test4.test")).should_be("all 85 cases pass"); }
+    test "contentModelFlags.test" { expect(run_tokenizer_file("contentModelFlags.test")).should_be("all 24 cases pass"); }
+    test "domjs.test" { expect(run_tokenizer_file("domjs.test")).should_be("all 59 cases pass"); }
+    test "entities.test" { expect(run_tokenizer_file("entities.test")).should_be("all 80 cases pass"); }
+    test "escapeFlag.test" { expect(run_tokenizer_file("escapeFlag.test")).should_be("all 9 cases pass"); }
+    test "namedEntities.test" { expect(run_tokenizer_file("namedEntities.test")).should_be("all 4210 cases pass"); }
+    test "numericEntities.test" { expect(run_tokenizer_file("numericEntities.test")).should_be("all 336 cases pass"); }
+    test "pendingSpecChanges.test" { expect(run_tokenizer_file("pendingSpecChanges.test")).should_be("all 1 cases pass"); }
+    test "unicodeChars.test" { expect(run_tokenizer_file("unicodeChars.test")).should_be("all 323 cases pass"); }
+    test "unicodeCharsProblematic.test" { expect(run_tokenizer_file("unicodeCharsProblematic.test")).should_be("all 5 cases pass"); }
+}

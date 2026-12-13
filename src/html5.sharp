@@ -1,0 +1,7 @@
+mod html5;
+
+import ( std.io )
+
+/** the entry point (filled in with the tree builder) */
+class html5 {
+}

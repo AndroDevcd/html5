@@ -1,0 +1,4 @@
+mod html5_tests;
+
+/** the tests of the package: html5.tokenizer, html5.tree, html5.serializer, html5.selectors, html5.api */
+tests "html5" { }

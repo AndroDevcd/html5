@@ -1,0 +1,2010 @@
+mod html5;
+
+import ( std.io, std.text )
+
+/**
+ * The HTML tokenizer of the WHATWG HTML Standard (section "Tokenization"): the input, one code point at a time,
+ * becomes tokens - character runs, start and end tags with their attributes, comments, doctypes - that a
+ * html_token_sink receives. Every state of the standard is here under its name (data, tag open, RCDATA, RAWTEXT,
+ * script data with its escapes, attributes, comments, doctypes, CDATA sections, character references), and
+ * errors are recovered from exactly as the standard says, so broken markup gives the same tokens a browser sees.
+ * Character references use the full table of named references of the standard (std.text#html_entities), the
+ * numeric forms, and the rules for the legacy names without a semicolon.
+ *
+ *     sink := ...;                                       // a html_token_sink
+ *     t := new html_tokenizer("<p class=a>Hi &amp; bye", sink);
+ *     t.run();                                           // the sink sees StartTag p, Character "Hi & bye", EOF
+ *
+ * The tree builder changes the state while tokenizing (`<script>` switches to script data, `<title>` to RCDATA):
+ * `set_state`. The input is kept as a whole text; there is no streaming.
+ *
+ * The input is preprocessed as the standard says: CR LF and a lone CR become LF. Text is UTF-8; a byte that is
+ * not valid UTF-8 is read as U+FFFD.
+ *
+ * Parse errors are counted (`error_count`) but not kept; a parser that wants them can look at the count.
+ * A port of parse5's tokenizer (which follows the same standard); the names of the states are the standard's.
+ */
+class html_tokenizer {
+    /* ------------------------------------------------------------------ */
+    /* the states of the standard                                          */
+    /* ------------------------------------------------------------------ */
+    static const data : _int64 = 0;
+    static const rcdata : _int64 = 1;
+    static const rawtext : _int64 = 2;
+    static const script_data : _int64 = 3;
+    static const plaintext : _int64 = 4;
+    static const tag_open : _int64 = 5;
+    static const end_tag_open : _int64 = 6;
+    static const tag_name : _int64 = 7;
+    static const rcdata_less_than_sign : _int64 = 8;
+    static const rcdata_end_tag_open : _int64 = 9;
+    static const rcdata_end_tag_name : _int64 = 10;
+    static const rawtext_less_than_sign : _int64 = 11;
+    static const rawtext_end_tag_open : _int64 = 12;
+    static const rawtext_end_tag_name : _int64 = 13;
+    static const script_data_less_than_sign : _int64 = 14;
+    static const script_data_end_tag_open : _int64 = 15;
+    static const script_data_end_tag_name : _int64 = 16;
+    static const script_data_escape_start : _int64 = 17;
+    static const script_data_escape_start_dash : _int64 = 18;
+    static const script_data_escaped : _int64 = 19;
+    static const script_data_escaped_dash : _int64 = 20;
+    static const script_data_escaped_dash_dash : _int64 = 21;
+    static const script_data_escaped_less_than_sign : _int64 = 22;
+    static const script_data_escaped_end_tag_open : _int64 = 23;
+    static const script_data_escaped_end_tag_name : _int64 = 24;
+    static const script_data_double_escape_start : _int64 = 25;
+    static const script_data_double_escaped : _int64 = 26;
+    static const script_data_double_escaped_dash : _int64 = 27;
+    static const script_data_double_escaped_dash_dash : _int64 = 28;
+    static const script_data_double_escaped_less_than_sign : _int64 = 29;
+    static const script_data_double_escape_end : _int64 = 30;
+    static const before_attribute_name : _int64 = 31;
+    static const attribute_name : _int64 = 32;
+    static const after_attribute_name : _int64 = 33;
+    static const before_attribute_value : _int64 = 34;
+    static const attribute_value_double_quoted : _int64 = 35;
+    static const attribute_value_single_quoted : _int64 = 36;
+    static const attribute_value_unquoted : _int64 = 37;
+    static const after_attribute_value_quoted : _int64 = 38;
+    static const self_closing_start_tag : _int64 = 39;
+    static const bogus_comment : _int64 = 40;
+    static const markup_declaration_open : _int64 = 41;
+    static const comment_start : _int64 = 42;
+    static const comment_start_dash : _int64 = 43;
+    static const comment : _int64 = 44;
+    static const comment_less_than_sign : _int64 = 45;
+    static const comment_less_than_sign_bang : _int64 = 46;
+    static const comment_less_than_sign_bang_dash : _int64 = 47;
+    static const comment_less_than_sign_bang_dash_dash : _int64 = 48;
+    static const comment_end_dash : _int64 = 49;
+    static const comment_end : _int64 = 50;
+    static const comment_end_bang : _int64 = 51;
+    static const doctype : _int64 = 52;
+    static const before_doctype_name : _int64 = 53;
+    static const doctype_name : _int64 = 54;
+    static const after_doctype_name : _int64 = 55;
+    static const after_doctype_public_keyword : _int64 = 56;
+    static const before_doctype_public_identifier : _int64 = 57;
+    static const doctype_public_identifier_double_quoted : _int64 = 58;
+    static const doctype_public_identifier_single_quoted : _int64 = 59;
+    static const after_doctype_public_identifier : _int64 = 60;
+    static const between_doctype_public_and_system_identifiers : _int64 = 61;
+    static const after_doctype_system_keyword : _int64 = 62;
+    static const before_doctype_system_identifier : _int64 = 63;
+    static const doctype_system_identifier_double_quoted : _int64 = 64;
+    static const doctype_system_identifier_single_quoted : _int64 = 65;
+    static const after_doctype_system_identifier : _int64 = 66;
+    static const bogus_doctype : _int64 = 67;
+    static const cdata_section : _int64 = 68;
+    static const cdata_section_bracket : _int64 = 69;
+    static const cdata_section_end : _int64 = 70;
+
+    /** the code point that stands for the end of the input */
+    static const eof : _int64 = 0 - 1;
+
+    /* ------------------------------------------------------------------ */
+    /* the input                                                           */
+    /* ------------------------------------------------------------------ */
+    private s : _int8[];
+    private n : _int64 = 0;
+    /** the index of the next byte to read */
+    private pos : _int64 = 0;
+    private sink : html_token_sink;
+
+    /** the current state (one of the constants above) */
+    state : _int64 = 0;
+    /** the state to go back to after a character reference */
+    private return_state : _int64 = 0;
+    /** the name of the last start tag emitted: decides whether an end tag in RCDATA / RAWTEXT / script data is "appropriate" */
+    last_start_tag : string = "";
+    /**
+     * True while the tree builder's adjusted current node is a foreign (SVG / MathML) element: only then is
+     * `<![CDATA[` a CDATA section, otherwise it is a bogus comment.
+     */
+    allow_cdata : bool = false;
+    /** how many parse errors were met */
+    error_count : _int64 = 0;
+    /** true once the EOF token was emitted */
+    finished : bool = false;
+
+    /* the token under construction */
+    private current : html_token? = null;
+    private name_buffer : char_buffer = new char_buffer(32);
+    private data_buffer : char_buffer = new char_buffer(256);
+    private attr_name : char_buffer = new char_buffer(32);
+    private attr_value : char_buffer = new char_buffer(128);
+    private attr_open : bool = false;
+    private public_buffer : char_buffer = new char_buffer(64);
+    private system_buffer : char_buffer = new char_buffer(64);
+    private has_public : bool = false;
+    private has_system : bool = false;
+
+    /* the pending character run */
+    private pending : char_buffer = new char_buffer(1024);
+    private pending_kind : _int64 = 0;
+
+    /* the temporary buffer of the standard (script data escapes, end tag names in RCDATA / RAWTEXT, character references) */
+    private temp : char_buffer = new char_buffer(64);
+    /** the code point of a numeric character reference being read */
+    private char_ref_code : _int64 = 0;
+
+    /** a tokenizer over `text` that hands its tokens to `sink`, starting in the data state */
+    html_tokenizer(text: string, sink: html_token_sink) {
+        s = text.data!!;
+        n = sizeof(s);
+        self->sink = sink;
+    }
+
+    /** the state to be in next (the tree builder's switches: rcdata, rawtext, script_data, plaintext). Returns this tokenizer. */
+    def set_state(new_state: _int64) : self {
+        state = new_state;
+        return self;
+    }
+
+    /** tokenize the whole input; the sink gets every token and finally one of kind eof */
+    def run() {
+        while(!finished) {
+            step(advance());
+        }
+    }
+
+    /** tokenize until the next token has been handed to the sink (or the input ends) */
+    def run_one() {
+        emitted = false;
+        while(!finished && !emitted) {
+            step(advance());
+        }
+    }
+    private emitted : bool = false;
+
+    /* ------------------------------------------------------------------ */
+    /* reading the input                                                   */
+    /* ------------------------------------------------------------------ */
+
+    /** the next code point (CR LF and CR read as LF), or eof */
+    private def advance() : _int64 {
+        if(pos >= n) {
+            return eof;
+        }
+        b : _int64 = s[pos] & 255;
+        cp : _int64 = b;
+        if(b < 128) {
+            pos++;
+            if(b == 13) {
+                if(pos < n && s[pos] == 10) {
+                    pos++;
+                }
+                return 10;
+            }
+            return cp;
+        }
+        if(b >= 0xC0 && b < 0xE0 && pos + 1 < n) {
+            cp = ((b & 31) << 6) | (s[pos + 1] & 63);
+            pos += 2;
+            return cp;
+        }
+        if(b >= 0xE0 && b < 0xF0 && pos + 2 < n) {
+            cp = ((b & 15) << 12) | ((s[pos + 1] & 63) << 6) | (s[pos + 2] & 63);
+            pos += 3;
+            return cp;
+        }
+        if(b >= 0xF0 && pos + 3 < n) {
+            cp = ((b & 7) << 18) | ((s[pos + 1] & 63) << 12) | ((s[pos + 2] & 63) << 6) | (s[pos + 3] & 63);
+            pos += 4;
+            return cp;
+        }
+        pos++;
+        return 0xFFFD;
+    }
+
+    /** true when the bytes at `pos` spell `word` ignoring ASCII case; consumes them when they do */
+    private def consume_if_ignoring_case(word: string) : bool {
+        w : _int8[] = word.data!!;
+        m : _int64 = sizeof(w);
+        if(pos + m > n) {
+            return false;
+        }
+        for(i : _int64 = 0; i < m; i++) {
+            c : _int64 = s[pos + i];
+            if(c >= 'A' && c <= 'Z') {
+                c += 32;
+            }
+            if(c != w[i]) {
+                return false;
+            }
+        }
+        pos += m;
+        return true;
+    }
+
+    /** true when the bytes at `pos` spell `word` exactly; consumes them when they do */
+    private def consume_if(word: string) : bool {
+        w : _int8[] = word.data!!;
+        m : _int64 = sizeof(w);
+        if(pos + m > n) {
+            return false;
+        }
+        for(i : _int64 = 0; i < m; i++) {
+            if(s[pos + i] != w[i]) {
+                return false;
+            }
+        }
+        pos += m;
+        return true;
+    }
+
+    /** the next code point without consuming it (bytes only: ASCII look-ahead), or eof */
+    private def peek_byte() : _int64 {
+        if(pos >= n) {
+            return eof;
+        }
+        return s[pos] & 255;
+    }
+
+    private def error() {
+        error_count++;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* small questions                                                     */
+    /* ------------------------------------------------------------------ */
+
+    private static def is_whitespace(cp: _int64) : bool {
+        return cp == ' ' || cp == 10 || cp == 9 || cp == 12;
+    }
+
+    private static def is_upper(cp: _int64) : bool {
+        return cp >= 'A' && cp <= 'Z';
+    }
+
+    private static def is_lower(cp: _int64) : bool {
+        return cp >= 'a' && cp <= 'z';
+    }
+
+    private static def is_letter(cp: _int64) : bool {
+        return is_upper(cp) || is_lower(cp);
+    }
+
+    private static def is_digit(cp: _int64) : bool {
+        return cp >= '0' && cp <= '9';
+    }
+
+    private static def is_alphanumeric(cp: _int64) : bool {
+        return is_letter(cp) || is_digit(cp);
+    }
+
+    private static def is_hex_digit(cp: _int64) : bool {
+        return is_digit(cp) || (cp >= 'a' && cp <= 'f') || (cp >= 'A' && cp <= 'F');
+    }
+
+    /** append the code point `cp` as UTF-8 (a lone surrogate is written in three bytes, the way it came in) */
+    static def append_code_point(buffer: char_buffer, cp: _int64) {
+        if(cp < 0x80) {
+            buffer.append_char(cp);
+        } else if(cp < 0x800) {
+            buffer.append_char(0xC0 | (cp >> 6));
+            buffer.append_char(0x80 | (cp & 63));
+        } else if(cp < 0x10000) {
+            buffer.append_char(0xE0 | (cp >> 12));
+            buffer.append_char(0x80 | ((cp >> 6) & 63));
+            buffer.append_char(0x80 | (cp & 63));
+        } else {
+            buffer.append_char(0xF0 | (cp >> 18));
+            buffer.append_char(0x80 | ((cp >> 12) & 63));
+            buffer.append_char(0x80 | ((cp >> 6) & 63));
+            buffer.append_char(0x80 | (cp & 63));
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* emitting                                                            */
+    /* ------------------------------------------------------------------ */
+
+    /** hand the pending character run to the sink, if there is one */
+    private def flush_characters() {
+        if(pending.length() > 0) {
+            token := html_token.of_characters(pending_kind, pending.build());
+            pending.clear();
+            emitted = true;
+            sink.on_token(token);
+        }
+    }
+
+    /** add `cp` to the pending run, starting a new run when its kind differs */
+    private def emit_code_point(cp: _int64) {
+        kind : _int64 = html_token.characters;
+        if(cp == 0) {
+            kind = html_token.null_characters;
+        } else if(is_whitespace(cp)) {
+            kind = html_token.whitespace;
+        }
+        if(pending.length() > 0 && pending_kind != kind) {
+            flush_characters();
+        }
+        pending_kind = kind;
+        append_code_point(pending, cp);
+    }
+
+    /** add text that is neither white space nor U+0000 ("<", "</", the replacement character, a tag name read as text) */
+    private def emit_text(text: string) {
+        if(pending.length() > 0 && pending_kind != html_token.characters) {
+            flush_characters();
+        }
+        pending_kind = html_token.characters;
+        pending.append(text);
+    }
+
+    /** add the temporary buffer's characters as text (its code points are ASCII or U+FFFD, never white space) */
+    private def emit_temp_as_text() {
+        if(temp.length() > 0) {
+            if(pending.length() > 0 && pending_kind != html_token.characters) {
+                flush_characters();
+            }
+            pending_kind = html_token.characters;
+            pending.append_range(temp.to_array()!!, 0, temp.length());
+        }
+    }
+
+    private def emit_replacement() {
+        emit_text("�");
+    }
+
+    private def emit_eof() {
+        flush_characters();
+        finished = true;
+        emitted = true;
+        sink.on_token(new html_token(html_token.eof));
+    }
+
+    private def create_start_tag() {
+        current = new html_token(html_token.start_tag);
+        name_buffer.clear();
+        attr_open = false;
+    }
+
+    private def create_end_tag() {
+        current = new html_token(html_token.end_tag);
+        name_buffer.clear();
+        attr_open = false;
+    }
+
+    private def create_comment() {
+        current = new html_token(html_token.comment);
+        data_buffer.clear();
+    }
+
+    private def create_doctype() {
+        current = new html_token(html_token.doctype);
+        name_buffer.clear();
+        public_buffer.clear();
+        system_buffer.clear();
+        has_public = false;
+        has_system = false;
+        current!!.name_missing = true;
+    }
+
+    /** a new attribute starts: the one before it (if any) is finished */
+    private def start_attribute() {
+        leave_attribute();
+        attr_name.clear();
+        attr_value.clear();
+        attr_open = true;
+    }
+
+    /** the attribute being read is complete: added to the tag unless its name is already there */
+    private def leave_attribute() {
+        if(!attr_open) {
+            return;
+        }
+        attr_open = false;
+        name := attr_name.build();
+        tag := current!!;
+        foreach(a in tag.attributes) {
+            if(a.name == name) {
+                error();
+                return;
+            }
+        }
+        tag.attributes.add(new html_attribute(name, attr_value.build()));
+    }
+
+    private def emit_tag() {
+        leave_attribute();
+        tag := current!!;
+        tag.name = name_buffer.build();
+        current = null;
+        flush_characters();
+        if(tag.kind == html_token.start_tag) {
+            last_start_tag = tag.name;
+        } else {
+            if(tag.attributes.size() > 0) {
+                error();
+            }
+            if(tag.self_closing) {
+                error();
+            }
+        }
+        emitted = true;
+        sink.on_token(tag);
+    }
+
+    private def emit_comment() {
+        token := current!!;
+        token.data = data_buffer.build();
+        current = null;
+        flush_characters();
+        emitted = true;
+        sink.on_token(token);
+    }
+
+    private def emit_doctype() {
+        token := current!!;
+        token.name = name_buffer.build();
+        if(has_public) {
+            token.public_id = public_buffer.build();
+        }
+        if(has_system) {
+            token.system_id = system_buffer.build();
+        }
+        current = null;
+        flush_characters();
+        emitted = true;
+        sink.on_token(token);
+    }
+
+    /** true when the end tag name read so far is the name of the last start tag emitted */
+    private def is_appropriate_end_tag() : bool {
+        if(name_buffer.length() != last_start_tag.size()) {
+            return false;
+        }
+        d : _int8[] = last_start_tag.data!!;
+        for(i : _int64 = 0; i < sizeof(d); i++) {
+            if(name_buffer.char_at(i) != d[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** true when the temporary buffer spells "script" */
+    private def temp_is_script() : bool {
+        if(temp.length() != 6) {
+            return false;
+        }
+        return temp.char_at(0) == 's' && temp.char_at(1) == 'c' && temp.char_at(2) == 'r' && temp.char_at(3) == 'i'
+            && temp.char_at(4) == 'p' && temp.char_at(5) == 't';
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* the state machine                                                   */
+    /* ------------------------------------------------------------------ */
+
+    /** one code point through the current state */
+    private def step(cp: _int64) {
+        st : _int64 = state;
+        if(st == data) { in_data(cp); }
+        else if(st == tag_name) { in_tag_name(cp); }
+        else if(st == tag_open) { in_tag_open(cp); }
+        else if(st == before_attribute_name) { in_before_attribute_name(cp); }
+        else if(st == attribute_name) { in_attribute_name(cp); }
+        else if(st == attribute_value_double_quoted) { in_attribute_value_double_quoted(cp); }
+        else if(st == attribute_value_single_quoted) { in_attribute_value_single_quoted(cp); }
+        else if(st == attribute_value_unquoted) { in_attribute_value_unquoted(cp); }
+        else if(st == before_attribute_value) { in_before_attribute_value(cp); }
+        else if(st == after_attribute_value_quoted) { in_after_attribute_value_quoted(cp); }
+        else if(st == after_attribute_name) { in_after_attribute_name(cp); }
+        else if(st == end_tag_open) { in_end_tag_open(cp); }
+        else if(st == self_closing_start_tag) { in_self_closing_start_tag(cp); }
+        else if(st == rcdata) { in_rcdata(cp); }
+        else if(st == rawtext) { in_rawtext(cp); }
+        else if(st == script_data) { in_script_data(cp); }
+        else if(st == plaintext) { in_plaintext(cp); }
+        else if(st == rcdata_less_than_sign) { in_rcdata_less_than_sign(cp); }
+        else if(st == rcdata_end_tag_open) { in_rcdata_end_tag_open(cp); }
+        else if(st == rcdata_end_tag_name) { in_rcdata_end_tag_name(cp); }
+        else if(st == rawtext_less_than_sign) { in_rawtext_less_than_sign(cp); }
+        else if(st == rawtext_end_tag_open) { in_rawtext_end_tag_open(cp); }
+        else if(st == rawtext_end_tag_name) { in_rawtext_end_tag_name(cp); }
+        else if(st == script_data_less_than_sign) { in_script_data_less_than_sign(cp); }
+        else if(st == script_data_end_tag_open) { in_script_data_end_tag_open(cp); }
+        else if(st == script_data_end_tag_name) { in_script_data_end_tag_name(cp); }
+        else if(st == script_data_escape_start) { in_script_data_escape_start(cp); }
+        else if(st == script_data_escape_start_dash) { in_script_data_escape_start_dash(cp); }
+        else if(st == script_data_escaped) { in_script_data_escaped(cp); }
+        else if(st == script_data_escaped_dash) { in_script_data_escaped_dash(cp); }
+        else if(st == script_data_escaped_dash_dash) { in_script_data_escaped_dash_dash(cp); }
+        else if(st == script_data_escaped_less_than_sign) { in_script_data_escaped_less_than_sign(cp); }
+        else if(st == script_data_escaped_end_tag_open) { in_script_data_escaped_end_tag_open(cp); }
+        else if(st == script_data_escaped_end_tag_name) { in_script_data_escaped_end_tag_name(cp); }
+        else if(st == script_data_double_escape_start) { in_script_data_double_escape_start(cp); }
+        else if(st == script_data_double_escaped) { in_script_data_double_escaped(cp); }
+        else if(st == script_data_double_escaped_dash) { in_script_data_double_escaped_dash(cp); }
+        else if(st == script_data_double_escaped_dash_dash) { in_script_data_double_escaped_dash_dash(cp); }
+        else if(st == script_data_double_escaped_less_than_sign) { in_script_data_double_escaped_less_than_sign(cp); }
+        else if(st == script_data_double_escape_end) { in_script_data_double_escape_end(cp); }
+        else if(st == bogus_comment) { in_bogus_comment(cp); }
+        else if(st == markup_declaration_open) { in_markup_declaration_open(cp); }
+        else if(st == comment_start) { in_comment_start(cp); }
+        else if(st == comment_start_dash) { in_comment_start_dash(cp); }
+        else if(st == comment) { in_comment(cp); }
+        else if(st == comment_less_than_sign) { in_comment_less_than_sign(cp); }
+        else if(st == comment_less_than_sign_bang) { in_comment_less_than_sign_bang(cp); }
+        else if(st == comment_less_than_sign_bang_dash) { in_comment_less_than_sign_bang_dash(cp); }
+        else if(st == comment_less_than_sign_bang_dash_dash) { in_comment_less_than_sign_bang_dash_dash(cp); }
+        else if(st == comment_end_dash) { in_comment_end_dash(cp); }
+        else if(st == comment_end) { in_comment_end(cp); }
+        else if(st == comment_end_bang) { in_comment_end_bang(cp); }
+        else if(st == doctype) { in_doctype(cp); }
+        else if(st == before_doctype_name) { in_before_doctype_name(cp); }
+        else if(st == doctype_name) { in_doctype_name(cp); }
+        else if(st == after_doctype_name) { in_after_doctype_name(cp); }
+        else if(st == after_doctype_public_keyword) { in_after_doctype_public_keyword(cp); }
+        else if(st == before_doctype_public_identifier) { in_before_doctype_public_identifier(cp); }
+        else if(st == doctype_public_identifier_double_quoted) { in_doctype_public_identifier_quoted(cp, '"'); }
+        else if(st == doctype_public_identifier_single_quoted) { in_doctype_public_identifier_quoted(cp, '\''); }
+        else if(st == after_doctype_public_identifier) { in_after_doctype_public_identifier(cp); }
+        else if(st == between_doctype_public_and_system_identifiers) { in_between_doctype_public_and_system_identifiers(cp); }
+        else if(st == after_doctype_system_keyword) { in_after_doctype_system_keyword(cp); }
+        else if(st == before_doctype_system_identifier) { in_before_doctype_system_identifier(cp); }
+        else if(st == doctype_system_identifier_double_quoted) { in_doctype_system_identifier_quoted(cp, '"'); }
+        else if(st == doctype_system_identifier_single_quoted) { in_doctype_system_identifier_quoted(cp, '\''); }
+        else if(st == after_doctype_system_identifier) { in_after_doctype_system_identifier(cp); }
+        else if(st == bogus_doctype) { in_bogus_doctype(cp); }
+        else if(st == cdata_section) { in_cdata_section(cp); }
+        else if(st == cdata_section_bracket) { in_cdata_section_bracket(cp); }
+        else if(st == cdata_section_end) { in_cdata_section_end(cp); }
+        else {
+            throw new illegal_state_exception("html_tokenizer: unknown state " + st);
+        }
+    }
+
+    /** reconsume `cp` in `new_state` */
+    private def reconsume(new_state: _int64, cp: _int64) {
+        state = new_state;
+        step(cp);
+    }
+
+    // Data state
+    private def in_data(cp: _int64) {
+        if(cp == '<') {
+            state = tag_open;
+        } else if(cp == '&') {
+            return_state = data;
+            character_reference();
+        } else if(cp == 0) {
+            error();
+            emit_code_point(cp);
+        } else if(cp == eof) {
+            emit_eof();
+        } else {
+            emit_code_point(cp);
+        }
+    }
+
+    // RCDATA state
+    private def in_rcdata(cp: _int64) {
+        if(cp == '&') {
+            return_state = rcdata;
+            character_reference();
+        } else if(cp == '<') {
+            state = rcdata_less_than_sign;
+        } else if(cp == 0) {
+            error();
+            emit_replacement();
+        } else if(cp == eof) {
+            emit_eof();
+        } else {
+            emit_code_point(cp);
+        }
+    }
+
+    // RAWTEXT state
+    private def in_rawtext(cp: _int64) {
+        if(cp == '<') {
+            state = rawtext_less_than_sign;
+        } else if(cp == 0) {
+            error();
+            emit_replacement();
+        } else if(cp == eof) {
+            emit_eof();
+        } else {
+            emit_code_point(cp);
+        }
+    }
+
+    // Script data state
+    private def in_script_data(cp: _int64) {
+        if(cp == '<') {
+            state = script_data_less_than_sign;
+        } else if(cp == 0) {
+            error();
+            emit_replacement();
+        } else if(cp == eof) {
+            emit_eof();
+        } else {
+            emit_code_point(cp);
+        }
+    }
+
+    // PLAINTEXT state
+    private def in_plaintext(cp: _int64) {
+        if(cp == 0) {
+            error();
+            emit_replacement();
+        } else if(cp == eof) {
+            emit_eof();
+        } else {
+            emit_code_point(cp);
+        }
+    }
+
+    // Tag open state
+    private def in_tag_open(cp: _int64) {
+        if(is_letter(cp)) {
+            create_start_tag();
+            reconsume(tag_name, cp);
+        } else if(cp == '!') {
+            state = markup_declaration_open;
+        } else if(cp == '/') {
+            state = end_tag_open;
+        } else if(cp == '?') {
+            error();
+            create_comment();
+            reconsume(bogus_comment, cp);
+        } else if(cp == eof) {
+            error();
+            emit_text("<");
+            emit_eof();
+        } else {
+            error();
+            emit_text("<");
+            reconsume(data, cp);
+        }
+    }
+
+    // End tag open state
+    private def in_end_tag_open(cp: _int64) {
+        if(is_letter(cp)) {
+            create_end_tag();
+            reconsume(tag_name, cp);
+        } else if(cp == '>') {
+            error();
+            state = data;
+        } else if(cp == eof) {
+            error();
+            emit_text("</");
+            emit_eof();
+        } else {
+            error();
+            create_comment();
+            reconsume(bogus_comment, cp);
+        }
+    }
+
+    // Tag name state
+    private def in_tag_name(cp: _int64) {
+        if(is_whitespace(cp)) {
+            state = before_attribute_name;
+        } else if(cp == '/') {
+            state = self_closing_start_tag;
+        } else if(cp == '>') {
+            state = data;
+            emit_tag();
+        } else if(is_upper(cp)) {
+            name_buffer.append_char(cp + 32);
+        } else if(cp == 0) {
+            error();
+            name_buffer.append("�");
+        } else if(cp == eof) {
+            error();
+            emit_eof();
+        } else {
+            append_code_point(name_buffer, cp);
+        }
+    }
+
+    // RCDATA less-than sign state
+    private def in_rcdata_less_than_sign(cp: _int64) {
+        if(cp == '/') {
+            temp.clear();
+            state = rcdata_end_tag_open;
+        } else {
+            emit_text("<");
+            reconsume(rcdata, cp);
+        }
+    }
+
+    // RCDATA end tag open state
+    private def in_rcdata_end_tag_open(cp: _int64) {
+        if(is_letter(cp)) {
+            create_end_tag();
+            reconsume(rcdata_end_tag_name, cp);
+        } else {
+            emit_text("</");
+            reconsume(rcdata, cp);
+        }
+    }
+
+    /** the end tag name states of RCDATA, RAWTEXT, script data and escaped script data share one body; `back` is the text state */
+    private def in_text_end_tag_name(cp: _int64, back: _int64) {
+        if(is_whitespace(cp) && is_appropriate_end_tag()) {
+            state = before_attribute_name;
+        } else if(cp == '/' && is_appropriate_end_tag()) {
+            state = self_closing_start_tag;
+        } else if(cp == '>' && is_appropriate_end_tag()) {
+            state = data;
+            emit_tag();
+        } else if(is_upper(cp)) {
+            name_buffer.append_char(cp + 32);
+            temp.append_char(cp);
+        } else if(is_lower(cp)) {
+            name_buffer.append_char(cp);
+            temp.append_char(cp);
+        } else {
+            current = null;
+            emit_text("</");
+            emit_temp_as_text();
+            reconsume(back, cp);
+        }
+    }
+
+    // RCDATA end tag name state
+    private def in_rcdata_end_tag_name(cp: _int64) {
+        in_text_end_tag_name(cp, rcdata);
+    }
+
+    // RAWTEXT less-than sign state
+    private def in_rawtext_less_than_sign(cp: _int64) {
+        if(cp == '/') {
+            temp.clear();
+            state = rawtext_end_tag_open;
+        } else {
+            emit_text("<");
+            reconsume(rawtext, cp);
+        }
+    }
+
+    // RAWTEXT end tag open state
+    private def in_rawtext_end_tag_open(cp: _int64) {
+        if(is_letter(cp)) {
+            create_end_tag();
+            reconsume(rawtext_end_tag_name, cp);
+        } else {
+            emit_text("</");
+            reconsume(rawtext, cp);
+        }
+    }
+
+    // RAWTEXT end tag name state
+    private def in_rawtext_end_tag_name(cp: _int64) {
+        in_text_end_tag_name(cp, rawtext);
+    }
+
+    // Script data less-than sign state
+    private def in_script_data_less_than_sign(cp: _int64) {
+        if(cp == '/') {
+            temp.clear();
+            state = script_data_end_tag_open;
+        } else if(cp == '!') {
+            state = script_data_escape_start;
+            emit_text("<!");
+        } else {
+            emit_text("<");
+            reconsume(script_data, cp);
+        }
+    }
+
+    // Script data end tag open state
+    private def in_script_data_end_tag_open(cp: _int64) {
+        if(is_letter(cp)) {
+            create_end_tag();
+            reconsume(script_data_end_tag_name, cp);
+        } else {
+            emit_text("</");
+            reconsume(script_data, cp);
+        }
+    }
+
+    // Script data end tag name state
+    private def in_script_data_end_tag_name(cp: _int64) {
+        in_text_end_tag_name(cp, script_data);
+    }
+
+    // Script data escape start state
+    private def in_script_data_escape_start(cp: _int64) {
+        if(cp == '-') {
+            state = script_data_escape_start_dash;
+            emit_text("-");
+        } else {
+            reconsume(script_data, cp);
+        }
+    }
+
+    // Script data escape start dash state
+    private def in_script_data_escape_start_dash(cp: _int64) {
+        if(cp == '-') {
+            state = script_data_escaped_dash_dash;
+            emit_text("-");
+        } else {
+            reconsume(script_data, cp);
+        }
+    }
+
+    // Script data escaped state
+    private def in_script_data_escaped(cp: _int64) {
+        if(cp == '-') {
+            state = script_data_escaped_dash;
+            emit_text("-");
+        } else if(cp == '<') {
+            state = script_data_escaped_less_than_sign;
+        } else if(cp == 0) {
+            error();
+            emit_replacement();
+        } else if(cp == eof) {
+            error();
+            emit_eof();
+        } else {
+            emit_code_point(cp);
+        }
+    }
+
+    // Script data escaped dash state
+    private def in_script_data_escaped_dash(cp: _int64) {
+        if(cp == '-') {
+            state = script_data_escaped_dash_dash;
+            emit_text("-");
+        } else if(cp == '<') {
+            state = script_data_escaped_less_than_sign;
+        } else if(cp == 0) {
+            error();
+            state = script_data_escaped;
+            emit_replacement();
+        } else if(cp == eof) {
+            error();
+            emit_eof();
+        } else {
+            state = script_data_escaped;
+            emit_code_point(cp);
+        }
+    }
+
+    // Script data escaped dash dash state
+    private def in_script_data_escaped_dash_dash(cp: _int64) {
+        if(cp == '-') {
+            emit_text("-");
+        } else if(cp == '<') {
+            state = script_data_escaped_less_than_sign;
+        } else if(cp == '>') {
+            state = script_data;
+            emit_text(">");
+        } else if(cp == 0) {
+            error();
+            state = script_data_escaped;
+            emit_replacement();
+        } else if(cp == eof) {
+            error();
+            emit_eof();
+        } else {
+            state = script_data_escaped;
+            emit_code_point(cp);
+        }
+    }
+
+    // Script data escaped less-than sign state
+    private def in_script_data_escaped_less_than_sign(cp: _int64) {
+        if(cp == '/') {
+            temp.clear();
+            state = script_data_escaped_end_tag_open;
+        } else if(is_letter(cp)) {
+            temp.clear();
+            emit_text("<");
+            reconsume(script_data_double_escape_start, cp);
+        } else {
+            emit_text("<");
+            reconsume(script_data_escaped, cp);
+        }
+    }
+
+    // Script data escaped end tag open state
+    private def in_script_data_escaped_end_tag_open(cp: _int64) {
+        if(is_letter(cp)) {
+            create_end_tag();
+            reconsume(script_data_escaped_end_tag_name, cp);
+        } else {
+            emit_text("</");
+            reconsume(script_data_escaped, cp);
+        }
+    }
+
+    // Script data escaped end tag name state
+    private def in_script_data_escaped_end_tag_name(cp: _int64) {
+        in_text_end_tag_name(cp, script_data_escaped);
+    }
+
+    // Script data double escape start state
+    private def in_script_data_double_escape_start(cp: _int64) {
+        if(is_whitespace(cp) || cp == '/' || cp == '>') {
+            if(temp_is_script()) {
+                state = script_data_double_escaped;
+            } else {
+                state = script_data_escaped;
+            }
+            emit_code_point(cp);
+        } else if(is_upper(cp)) {
+            temp.append_char(cp + 32);
+            emit_code_point(cp);
+        } else if(is_lower(cp)) {
+            temp.append_char(cp);
+            emit_code_point(cp);
+        } else {
+            reconsume(script_data_escaped, cp);
+        }
+    }
+
+    // Script data double escaped state
+    private def in_script_data_double_escaped(cp: _int64) {
+        if(cp == '-') {
+            state = script_data_double_escaped_dash;
+            emit_text("-");
+        } else if(cp == '<') {
+            state = script_data_double_escaped_less_than_sign;
+            emit_text("<");
+        } else if(cp == 0) {
+            error();
+            emit_replacement();
+        } else if(cp == eof) {
+            error();
+            emit_eof();
+        } else {
+            emit_code_point(cp);
+        }
+    }
+
+    // Script data double escaped dash state
+    private def in_script_data_double_escaped_dash(cp: _int64) {
+        if(cp == '-') {
+            state = script_data_double_escaped_dash_dash;
+            emit_text("-");
+        } else if(cp == '<') {
+            state = script_data_double_escaped_less_than_sign;
+            emit_text("<");
+        } else if(cp == 0) {
+            error();
+            state = script_data_double_escaped;
+            emit_replacement();
+        } else if(cp == eof) {
+            error();
+            emit_eof();
+        } else {
+            state = script_data_double_escaped;
+            emit_code_point(cp);
+        }
+    }
+
+    // Script data double escaped dash dash state
+    private def in_script_data_double_escaped_dash_dash(cp: _int64) {
+        if(cp == '-') {
+            emit_text("-");
+        } else if(cp == '<') {
+            state = script_data_double_escaped_less_than_sign;
+            emit_text("<");
+        } else if(cp == '>') {
+            state = script_data;
+            emit_text(">");
+        } else if(cp == 0) {
+            error();
+            state = script_data_double_escaped;
+            emit_replacement();
+        } else if(cp == eof) {
+            error();
+            emit_eof();
+        } else {
+            state = script_data_double_escaped;
+            emit_code_point(cp);
+        }
+    }
+
+    // Script data double escaped less-than sign state
+    private def in_script_data_double_escaped_less_than_sign(cp: _int64) {
+        if(cp == '/') {
+            temp.clear();
+            state = script_data_double_escape_end;
+            emit_text("/");
+        } else {
+            reconsume(script_data_double_escaped, cp);
+        }
+    }
+
+    // Script data double escape end state
+    private def in_script_data_double_escape_end(cp: _int64) {
+        if(is_whitespace(cp) || cp == '/' || cp == '>') {
+            if(temp_is_script()) {
+                state = script_data_escaped;
+            } else {
+                state = script_data_double_escaped;
+            }
+            emit_code_point(cp);
+        } else if(is_upper(cp)) {
+            temp.append_char(cp + 32);
+            emit_code_point(cp);
+        } else if(is_lower(cp)) {
+            temp.append_char(cp);
+            emit_code_point(cp);
+        } else {
+            reconsume(script_data_double_escaped, cp);
+        }
+    }
+
+    // Before attribute name state
+    private def in_before_attribute_name(cp: _int64) {
+        if(is_whitespace(cp)) {
+            return;
+        }
+        if(cp == '/' || cp == '>' || cp == eof) {
+            reconsume(after_attribute_name, cp);
+        } else if(cp == '=') {
+            error();
+            start_attribute();
+            attr_name.append_char(cp);
+            state = attribute_name;
+        } else {
+            start_attribute();
+            reconsume(attribute_name, cp);
+        }
+    }
+
+    // Attribute name state
+    private def in_attribute_name(cp: _int64) {
+        if(is_whitespace(cp) || cp == '/' || cp == '>' || cp == eof) {
+            reconsume(after_attribute_name, cp);
+        } else if(cp == '=') {
+            state = before_attribute_value;
+        } else if(is_upper(cp)) {
+            attr_name.append_char(cp + 32);
+        } else if(cp == 0) {
+            error();
+            attr_name.append("�");
+        } else {
+            if(cp == '"' || cp == '\'' || cp == '<') {
+                error();
+            }
+            append_code_point(attr_name, cp);
+        }
+    }
+
+    // After attribute name state
+    private def in_after_attribute_name(cp: _int64) {
+        if(is_whitespace(cp)) {
+            return;
+        }
+        if(cp == '/') {
+            state = self_closing_start_tag;
+        } else if(cp == '=') {
+            state = before_attribute_value;
+        } else if(cp == '>') {
+            state = data;
+            emit_tag();
+        } else if(cp == eof) {
+            error();
+            emit_eof();
+        } else {
+            start_attribute();
+            reconsume(attribute_name, cp);
+        }
+    }
+
+    // Before attribute value state
+    private def in_before_attribute_value(cp: _int64) {
+        if(is_whitespace(cp)) {
+            return;
+        }
+        if(cp == '"') {
+            state = attribute_value_double_quoted;
+        } else if(cp == '\'') {
+            state = attribute_value_single_quoted;
+        } else if(cp == '>') {
+            error();
+            state = data;
+            emit_tag();
+        } else {
+            reconsume(attribute_value_unquoted, cp);
+        }
+    }
+
+    // Attribute value (double-quoted) state
+    private def in_attribute_value_double_quoted(cp: _int64) {
+        if(cp == '"') {
+            state = after_attribute_value_quoted;
+        } else if(cp == '&') {
+            return_state = attribute_value_double_quoted;
+            character_reference();
+        } else if(cp == 0) {
+            error();
+            attr_value.append("�");
+        } else if(cp == eof) {
+            error();
+            emit_eof();
+        } else {
+            append_code_point(attr_value, cp);
+        }
+    }
+
+    // Attribute value (single-quoted) state
+    private def in_attribute_value_single_quoted(cp: _int64) {
+        if(cp == '\'') {
+            state = after_attribute_value_quoted;
+        } else if(cp == '&') {
+            return_state = attribute_value_single_quoted;
+            character_reference();
+        } else if(cp == 0) {
+            error();
+            attr_value.append("�");
+        } else if(cp == eof) {
+            error();
+            emit_eof();
+        } else {
+            append_code_point(attr_value, cp);
+        }
+    }
+
+    // Attribute value (unquoted) state
+    private def in_attribute_value_unquoted(cp: _int64) {
+        if(is_whitespace(cp)) {
+            state = before_attribute_name;
+        } else if(cp == '&') {
+            return_state = attribute_value_unquoted;
+            character_reference();
+        } else if(cp == '>') {
+            state = data;
+            emit_tag();
+        } else if(cp == 0) {
+            error();
+            attr_value.append("�");
+        } else if(cp == eof) {
+            error();
+            emit_eof();
+        } else {
+            if(cp == '"' || cp == '\'' || cp == '<' || cp == '=' || cp == '`') {
+                error();
+            }
+            append_code_point(attr_value, cp);
+        }
+    }
+
+    // After attribute value (quoted) state
+    private def in_after_attribute_value_quoted(cp: _int64) {
+        if(is_whitespace(cp)) {
+            state = before_attribute_name;
+        } else if(cp == '/') {
+            state = self_closing_start_tag;
+        } else if(cp == '>') {
+            state = data;
+            emit_tag();
+        } else if(cp == eof) {
+            error();
+            emit_eof();
+        } else {
+            error();
+            reconsume(before_attribute_name, cp);
+        }
+    }
+
+    // Self-closing start tag state
+    private def in_self_closing_start_tag(cp: _int64) {
+        if(cp == '>') {
+            current!!.self_closing = true;
+            state = data;
+            emit_tag();
+        } else if(cp == eof) {
+            error();
+            emit_eof();
+        } else {
+            error();
+            reconsume(before_attribute_name, cp);
+        }
+    }
+
+    // Bogus comment state
+    private def in_bogus_comment(cp: _int64) {
+        if(cp == '>') {
+            state = data;
+            emit_comment();
+        } else if(cp == eof) {
+            emit_comment();
+            emit_eof();
+        } else if(cp == 0) {
+            error();
+            data_buffer.append("�");
+        } else {
+            append_code_point(data_buffer, cp);
+        }
+    }
+
+    // Markup declaration open state (`cp` is the first code point after "<!")
+    private def in_markup_declaration_open(cp: _int64) {
+        if(cp == '-' && peek_byte() == '-') {
+            pos++;
+            create_comment();
+            state = comment_start;
+        } else if((cp == 'd' || cp == 'D') && consume_if_ignoring_case("octype")) {
+            state = doctype;
+        } else if(cp == '[' && consume_if("CDATA[")) {
+            if(allow_cdata) {
+                state = cdata_section;
+            } else {
+                error();
+                create_comment();
+                data_buffer.append("[CDATA[");
+                state = bogus_comment;
+            }
+        } else {
+            error();
+            create_comment();
+            reconsume(bogus_comment, cp);
+        }
+    }
+
+    // Comment start state
+    private def in_comment_start(cp: _int64) {
+        if(cp == '-') {
+            state = comment_start_dash;
+        } else if(cp == '>') {
+            error();
+            state = data;
+            emit_comment();
+        } else {
+            reconsume(comment, cp);
+        }
+    }
+
+    // Comment start dash state
+    private def in_comment_start_dash(cp: _int64) {
+        if(cp == '-') {
+            state = comment_end;
+        } else if(cp == '>') {
+            error();
+            state = data;
+            emit_comment();
+        } else if(cp == eof) {
+            error();
+            emit_comment();
+            emit_eof();
+        } else {
+            data_buffer.append_char('-');
+            reconsume(comment, cp);
+        }
+    }
+
+    // Comment state
+    private def in_comment(cp: _int64) {
+        if(cp == '<') {
+            data_buffer.append_char(cp);
+            state = comment_less_than_sign;
+        } else if(cp == '-') {
+            state = comment_end_dash;
+        } else if(cp == 0) {
+            error();
+            data_buffer.append("�");
+        } else if(cp == eof) {
+            error();
+            emit_comment();
+            emit_eof();
+        } else {
+            append_code_point(data_buffer, cp);
+        }
+    }
+
+    // Comment less-than sign state
+    private def in_comment_less_than_sign(cp: _int64) {
+        if(cp == '!') {
+            data_buffer.append_char(cp);
+            state = comment_less_than_sign_bang;
+        } else if(cp == '<') {
+            data_buffer.append_char(cp);
+        } else {
+            reconsume(comment, cp);
+        }
+    }
+
+    // Comment less-than sign bang state
+    private def in_comment_less_than_sign_bang(cp: _int64) {
+        if(cp == '-') {
+            state = comment_less_than_sign_bang_dash;
+        } else {
+            reconsume(comment, cp);
+        }
+    }
+
+    // Comment less-than sign bang dash state
+    private def in_comment_less_than_sign_bang_dash(cp: _int64) {
+        if(cp == '-') {
+            state = comment_less_than_sign_bang_dash_dash;
+        } else {
+            reconsume(comment_end_dash, cp);
+        }
+    }
+
+    // Comment less-than sign bang dash dash state
+    private def in_comment_less_than_sign_bang_dash_dash(cp: _int64) {
+        if(cp != '>' && cp != eof) {
+            error();
+        }
+        reconsume(comment_end, cp);
+    }
+
+    // Comment end dash state
+    private def in_comment_end_dash(cp: _int64) {
+        if(cp == '-') {
+            state = comment_end;
+        } else if(cp == eof) {
+            error();
+            emit_comment();
+            emit_eof();
+        } else {
+            data_buffer.append_char('-');
+            reconsume(comment, cp);
+        }
+    }
+
+    // Comment end state
+    private def in_comment_end(cp: _int64) {
+        if(cp == '>') {
+            state = data;
+            emit_comment();
+        } else if(cp == '!') {
+            state = comment_end_bang;
+        } else if(cp == '-') {
+            data_buffer.append_char('-');
+        } else if(cp == eof) {
+            error();
+            emit_comment();
+            emit_eof();
+        } else {
+            data_buffer.append("--");
+            reconsume(comment, cp);
+        }
+    }
+
+    // Comment end bang state
+    private def in_comment_end_bang(cp: _int64) {
+        if(cp == '-') {
+            data_buffer.append("--!");
+            state = comment_end_dash;
+        } else if(cp == '>') {
+            error();
+            state = data;
+            emit_comment();
+        } else if(cp == eof) {
+            error();
+            emit_comment();
+            emit_eof();
+        } else {
+            data_buffer.append("--!");
+            reconsume(comment, cp);
+        }
+    }
+
+    // DOCTYPE state
+    private def in_doctype(cp: _int64) {
+        if(is_whitespace(cp)) {
+            state = before_doctype_name;
+        } else if(cp == '>') {
+            reconsume(before_doctype_name, cp);
+        } else if(cp == eof) {
+            error();
+            create_doctype();
+            current!!.force_quirks = true;
+            emit_doctype();
+            emit_eof();
+        } else {
+            error();
+            reconsume(before_doctype_name, cp);
+        }
+    }
+
+    // Before DOCTYPE name state
+    private def in_before_doctype_name(cp: _int64) {
+        if(is_whitespace(cp)) {
+            return;
+        }
+        if(cp == '>') {
+            error();
+            create_doctype();
+            current!!.force_quirks = true;
+            state = data;
+            emit_doctype();
+        } else if(cp == eof) {
+            error();
+            create_doctype();
+            current!!.force_quirks = true;
+            emit_doctype();
+            emit_eof();
+        } else {
+            create_doctype();
+            current!!.name_missing = false;
+            if(is_upper(cp)) {
+                name_buffer.append_char(cp + 32);
+            } else if(cp == 0) {
+                error();
+                name_buffer.append("�");
+            } else {
+                append_code_point(name_buffer, cp);
+            }
+            state = doctype_name;
+        }
+    }
+
+    // DOCTYPE name state
+    private def in_doctype_name(cp: _int64) {
+        if(is_whitespace(cp)) {
+            state = after_doctype_name;
+        } else if(cp == '>') {
+            state = data;
+            emit_doctype();
+        } else if(is_upper(cp)) {
+            name_buffer.append_char(cp + 32);
+        } else if(cp == 0) {
+            error();
+            name_buffer.append("�");
+        } else if(cp == eof) {
+            error();
+            current!!.force_quirks = true;
+            emit_doctype();
+            emit_eof();
+        } else {
+            append_code_point(name_buffer, cp);
+        }
+    }
+
+    // After DOCTYPE name state
+    private def in_after_doctype_name(cp: _int64) {
+        if(is_whitespace(cp)) {
+            return;
+        }
+        if(cp == '>') {
+            state = data;
+            emit_doctype();
+        } else if(cp == eof) {
+            error();
+            current!!.force_quirks = true;
+            emit_doctype();
+            emit_eof();
+        } else if((cp == 'p' || cp == 'P') && consume_if_ignoring_case("ublic")) {
+            state = after_doctype_public_keyword;
+        } else if((cp == 's' || cp == 'S') && consume_if_ignoring_case("ystem")) {
+            state = after_doctype_system_keyword;
+        } else {
+            error();
+            current!!.force_quirks = true;
+            reconsume(bogus_doctype, cp);
+        }
+    }
+
+    // After DOCTYPE public keyword state
+    private def in_after_doctype_public_keyword(cp: _int64) {
+        if(is_whitespace(cp)) {
+            state = before_doctype_public_identifier;
+        } else if(cp == '"') {
+            error();
+            has_public = true;
+            state = doctype_public_identifier_double_quoted;
+        } else if(cp == '\'') {
+            error();
+            has_public = true;
+            state = doctype_public_identifier_single_quoted;
+        } else if(cp == '>') {
+            error();
+            current!!.force_quirks = true;
+            state = data;
+            emit_doctype();
+        } else if(cp == eof) {
+            error();
+            current!!.force_quirks = true;
+            emit_doctype();
+            emit_eof();
+        } else {
+            error();
+            current!!.force_quirks = true;
+            reconsume(bogus_doctype, cp);
+        }
+    }
+
+    // Before DOCTYPE public identifier state
+    private def in_before_doctype_public_identifier(cp: _int64) {
+        if(is_whitespace(cp)) {
+            return;
+        }
+        if(cp == '"') {
+            has_public = true;
+            state = doctype_public_identifier_double_quoted;
+        } else if(cp == '\'') {
+            has_public = true;
+            state = doctype_public_identifier_single_quoted;
+        } else if(cp == '>') {
+            error();
+            current!!.force_quirks = true;
+            state = data;
+            emit_doctype();
+        } else if(cp == eof) {
+            error();
+            current!!.force_quirks = true;
+            emit_doctype();
+            emit_eof();
+        } else {
+            error();
+            current!!.force_quirks = true;
+            reconsume(bogus_doctype, cp);
+        }
+    }
+
+    // DOCTYPE public identifier (double-quoted / single-quoted) state
+    private def in_doctype_public_identifier_quoted(cp: _int64, quote: _int64) {
+        if(cp == quote) {
+            state = after_doctype_public_identifier;
+        } else if(cp == 0) {
+            error();
+            public_buffer.append("�");
+        } else if(cp == '>') {
+            error();
+            current!!.force_quirks = true;
+            state = data;
+            emit_doctype();
+        } else if(cp == eof) {
+            error();
+            current!!.force_quirks = true;
+            emit_doctype();
+            emit_eof();
+        } else {
+            append_code_point(public_buffer, cp);
+        }
+    }
+
+    // After DOCTYPE public identifier state
+    private def in_after_doctype_public_identifier(cp: _int64) {
+        if(is_whitespace(cp)) {
+            state = between_doctype_public_and_system_identifiers;
+        } else if(cp == '>') {
+            state = data;
+            emit_doctype();
+        } else if(cp == '"') {
+            error();
+            has_system = true;
+            state = doctype_system_identifier_double_quoted;
+        } else if(cp == '\'') {
+            error();
+            has_system = true;
+            state = doctype_system_identifier_single_quoted;
+        } else if(cp == eof) {
+            error();
+            current!!.force_quirks = true;
+            emit_doctype();
+            emit_eof();
+        } else {
+            error();
+            current!!.force_quirks = true;
+            reconsume(bogus_doctype, cp);
+        }
+    }
+
+    // Between DOCTYPE public and system identifiers state
+    private def in_between_doctype_public_and_system_identifiers(cp: _int64) {
+        if(is_whitespace(cp)) {
+            return;
+        }
+        if(cp == '>') {
+            state = data;
+            emit_doctype();
+        } else if(cp == '"') {
+            has_system = true;
+            state = doctype_system_identifier_double_quoted;
+        } else if(cp == '\'') {
+            has_system = true;
+            state = doctype_system_identifier_single_quoted;
+        } else if(cp == eof) {
+            error();
+            current!!.force_quirks = true;
+            emit_doctype();
+            emit_eof();
+        } else {
+            error();
+            current!!.force_quirks = true;
+            reconsume(bogus_doctype, cp);
+        }
+    }
+
+    // After DOCTYPE system keyword state
+    private def in_after_doctype_system_keyword(cp: _int64) {
+        if(is_whitespace(cp)) {
+            state = before_doctype_system_identifier;
+        } else if(cp == '"') {
+            error();
+            has_system = true;
+            state = doctype_system_identifier_double_quoted;
+        } else if(cp == '\'') {
+            error();
+            has_system = true;
+            state = doctype_system_identifier_single_quoted;
+        } else if(cp == '>') {
+            error();
+            current!!.force_quirks = true;
+            state = data;
+            emit_doctype();
+        } else if(cp == eof) {
+            error();
+            current!!.force_quirks = true;
+            emit_doctype();
+            emit_eof();
+        } else {
+            error();
+            current!!.force_quirks = true;
+            reconsume(bogus_doctype, cp);
+        }
+    }
+
+    // Before DOCTYPE system identifier state
+    private def in_before_doctype_system_identifier(cp: _int64) {
+        if(is_whitespace(cp)) {
+            return;
+        }
+        if(cp == '"') {
+            has_system = true;
+            state = doctype_system_identifier_double_quoted;
+        } else if(cp == '\'') {
+            has_system = true;
+            state = doctype_system_identifier_single_quoted;
+        } else if(cp == '>') {
+            error();
+            current!!.force_quirks = true;
+            state = data;
+            emit_doctype();
+        } else if(cp == eof) {
+            error();
+            current!!.force_quirks = true;
+            emit_doctype();
+            emit_eof();
+        } else {
+            error();
+            current!!.force_quirks = true;
+            reconsume(bogus_doctype, cp);
+        }
+    }
+
+    // DOCTYPE system identifier (double-quoted / single-quoted) state
+    private def in_doctype_system_identifier_quoted(cp: _int64, quote: _int64) {
+        if(cp == quote) {
+            state = after_doctype_system_identifier;
+        } else if(cp == 0) {
+            error();
+            system_buffer.append("�");
+        } else if(cp == '>') {
+            error();
+            current!!.force_quirks = true;
+            state = data;
+            emit_doctype();
+        } else if(cp == eof) {
+            error();
+            current!!.force_quirks = true;
+            emit_doctype();
+            emit_eof();
+        } else {
+            append_code_point(system_buffer, cp);
+        }
+    }
+
+    // After DOCTYPE system identifier state
+    private def in_after_doctype_system_identifier(cp: _int64) {
+        if(is_whitespace(cp)) {
+            return;
+        }
+        if(cp == '>') {
+            state = data;
+            emit_doctype();
+        } else if(cp == eof) {
+            error();
+            current!!.force_quirks = true;
+            emit_doctype();
+            emit_eof();
+        } else {
+            error();
+            state = bogus_doctype;
+        }
+    }
+
+    // Bogus DOCTYPE state
+    private def in_bogus_doctype(cp: _int64) {
+        if(cp == '>') {
+            state = data;
+            emit_doctype();
+        } else if(cp == eof) {
+            emit_doctype();
+            emit_eof();
+        } else if(cp == 0) {
+            error();
+        }
+    }
+
+    // CDATA section state
+    private def in_cdata_section(cp: _int64) {
+        if(cp == ']') {
+            state = cdata_section_bracket;
+        } else if(cp == eof) {
+            error();
+            emit_eof();
+        } else {
+            emit_code_point(cp);
+        }
+    }
+
+    // CDATA section bracket state
+    private def in_cdata_section_bracket(cp: _int64) {
+        if(cp == ']') {
+            state = cdata_section_end;
+        } else {
+            emit_text("]");
+            reconsume(cdata_section, cp);
+        }
+    }
+
+    // CDATA section end state
+    private def in_cdata_section_end(cp: _int64) {
+        if(cp == ']') {
+            emit_text("]");
+        } else if(cp == '>') {
+            state = data;
+        } else {
+            emit_text("]]");
+            reconsume(cdata_section, cp);
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* character references                                                */
+    /* ------------------------------------------------------------------ */
+
+    private def in_attribute() : bool {
+        return return_state == attribute_value_double_quoted || return_state == attribute_value_single_quoted
+            || return_state == attribute_value_unquoted;
+    }
+
+    /** the characters a reference stands for go to the attribute value or the character run */
+    private def flush_reference_text(text: string) {
+        if(in_attribute()) {
+            attr_value.append(text);
+        } else {
+            d : _int8[] = text.data!!;
+            // the decoded text may be white space (&#x20;) or several code points (&NotEqualTilde;)
+            i : _int64 = 0;
+            while(i < sizeof(d)) {
+                b : _int64 = d[i] & 255;
+                cp : _int64 = b;
+                width : _int64 = 1;
+                if(b >= 0xF0) {
+                    cp = ((b & 7) << 18) | ((d[i + 1] & 63) << 12) | ((d[i + 2] & 63) << 6) | (d[i + 3] & 63);
+                    width = 4;
+                } else if(b >= 0xE0) {
+                    cp = ((b & 15) << 12) | ((d[i + 1] & 63) << 6) | (d[i + 2] & 63);
+                    width = 3;
+                } else if(b >= 0xC0) {
+                    cp = ((b & 31) << 6) | (d[i + 1] & 63);
+                    width = 2;
+                }
+                emit_code_point(cp);
+                i += width;
+            }
+        }
+    }
+
+    private def flush_reference_code_point(cp: _int64) {
+        if(in_attribute()) {
+            append_code_point(attr_value, cp);
+        } else {
+            emit_code_point(cp);
+        }
+    }
+
+    /**
+     * Character reference state and the states after it (named, numeric, hexadecimal, decimal, end), done at once
+     * with look-ahead on the input, which is whole. The "&" has been consumed; `return_state` is set.
+     */
+    private def character_reference() {
+        state = return_state;
+        next : _int64 = peek_byte();
+        if(next == '#') {
+            pos++;
+            numeric_character_reference();
+            return;
+        }
+        if(next == eof || !is_alphanumeric(next)) {
+            flush_reference_code_point('&');
+            return;
+        }
+        // Named character reference state: the longest name of the table that the input spells
+        run : _int64 = 0;
+        while(pos + run < n && run < 40 && is_alphanumeric(s[pos + run] & 255)) {
+            run++;
+        }
+        best : _int64 = 0;
+        best_text : string = "";
+        best_with_semicolon : bool = false;
+        for(k : _int64 = run; k >= 1; k--) {
+            candidate := new string(s, pos, pos + k);
+            if(pos + k < n && s[pos + k] == ';') {
+                found := html_entities.lookup(candidate);
+                if(found != null) {
+                    best = k + 1;
+                    best_text = found!!;
+                    best_with_semicolon = true;
+                    break;
+                }
+            }
+            if(html_entities.is_legacy(candidate)) {
+                best = k;
+                best_text = html_entities.lookup_legacy(candidate)!!;
+                break;
+            }
+        }
+        if(best == 0) {
+            // no match: "&" is text, then the ambiguous ampersand state
+            flush_reference_code_point('&');
+            ambiguous_ampersand();
+            return;
+        }
+        if(!best_with_semicolon) {
+            after : _int64 = eof;
+            if(pos + best < n) {
+                after = s[pos + best] & 255;
+            }
+            if(in_attribute() && (after == '=' || is_alphanumeric(after))) {
+                // historical: "&notit=" in an attribute stays as written
+                flush_reference_code_point('&');
+                for(i : _int64 = 0; i < best; i++) {
+                    flush_reference_code_point(s[pos + i]);
+                }
+                pos += best;
+                return;
+            }
+            error();
+        }
+        pos += best;
+        flush_reference_text(best_text);
+    }
+
+    /** Ambiguous ampersand state: alphanumerics after an "&" that named nothing are text; a ";" is an error */
+    private def ambiguous_ampersand() {
+        while(pos < n && is_alphanumeric(s[pos] & 255)) {
+            flush_reference_code_point(s[pos]);
+            pos++;
+        }
+        if(pos < n && s[pos] == ';') {
+            error();
+        }
+    }
+
+    /** Numeric character reference state (the "&#" has been consumed) and the states after it */
+    private def numeric_character_reference() {
+        code : _int64 = 0;
+        digits : _int64 = 0;
+        next : _int64 = peek_byte();
+        if(next == 'x' || next == 'X') {
+            pos++;
+            while(pos < n && is_hex_digit(s[pos] & 255)) {
+                if(code <= 0x10FFFF) {
+                    code = code * 16 + hex_value(s[pos]);
+                }
+                pos++;
+                digits++;
+            }
+            if(digits == 0) {
+                error();
+                // the "&#x" is text
+                flush_reference_code_point('&');
+                flush_reference_code_point('#');
+                flush_reference_code_point(next);
+                return;
+            }
+        } else {
+            while(pos < n && is_digit(s[pos] & 255)) {
+                if(code <= 0x10FFFF) {
+                    code = code * 10 + (s[pos] - '0');
+                }
+                pos++;
+                digits++;
+            }
+            if(digits == 0) {
+                error();
+                flush_reference_code_point('&');
+                flush_reference_code_point('#');
+                return;
+            }
+        }
+        if(pos < n && s[pos] == ';') {
+            pos++;
+        } else {
+            error();
+        }
+        // Numeric character reference end state
+        if(code == 0) {
+            error();
+            code = 0xFFFD;
+        } else if(code > 0x10FFFF) {
+            error();
+            code = 0xFFFD;
+        } else if(code >= 0xD800 && code <= 0xDFFF) {
+            error();
+            code = 0xFFFD;
+        } else if((code >= 0xFDD0 && code <= 0xFDEF) || (code & 0xFFFE) == 0xFFFE) {
+            error();
+        } else if(code == 13 || (code >= 0x80 && code <= 0x9F) || (code < 0x20 && code != 9 && code != 10 && code != 12)) {
+            error();
+            if(code >= 0x80 && code <= 0x9F) {
+                code = windows_1252(code);
+            }
+        }
+        flush_reference_code_point(code);
+    }
+
+    private static def hex_value(b: _int64) : _int64 {
+        if(b >= '0' && b <= '9') {
+            return b - '0';
+        }
+        if(b >= 'a' && b <= 'f') {
+            return b - 'a' + 10;
+        }
+        return b - 'A' + 10;
+    }
+
+    /** the code points of the C1 controls 0x80..0x9F as the standard reads them (windows-1252) */
+    private static def windows_1252(code: _int64) : _int64 {
+        when(code) {
+            0x80 -> { return 0x20AC; }
+            0x82 -> { return 0x201A; }
+            0x83 -> { return 0x0192; }
+            0x84 -> { return 0x201E; }
+            0x85 -> { return 0x2026; }
+            0x86 -> { return 0x2020; }
+            0x87 -> { return 0x2021; }
+            0x88 -> { return 0x02C6; }
+            0x89 -> { return 0x2030; }
+            0x8A -> { return 0x0160; }
+            0x8B -> { return 0x2039; }
+            0x8C -> { return 0x0152; }
+            0x8E -> { return 0x017D; }
+            0x91 -> { return 0x2018; }
+            0x92 -> { return 0x2019; }
+            0x93 -> { return 0x201C; }
+            0x94 -> { return 0x201D; }
+            0x95 -> { return 0x2022; }
+            0x96 -> { return 0x2013; }
+            0x97 -> { return 0x2014; }
+            0x98 -> { return 0x02DC; }
+            0x99 -> { return 0x2122; }
+            0x9A -> { return 0x0161; }
+            0x9B -> { return 0x203A; }
+            0x9C -> { return 0x0153; }
+            0x9E -> { return 0x017E; }
+            0x9F -> { return 0x0178; }
+            else -> { return code; }
+        }
+    }
+}

@@ -1,0 +1,172 @@
+mod html5;
+
+import ( std.io )
+
+/**
+ * One attribute of a tag or an element: a name and a value. Attributes of elements in SVG and MathML content
+ * may carry a namespace (`xlink:href`, `xml:lang`, `xmlns:xlink`): `prefix` is the part before the colon and
+ * `namespace` one of the html_namespace constants; for ordinary attributes both are empty / none.
+ *
+ *     a := new html_attribute("href", "/index.html");
+ *     a.name                              "href"
+ *     a.value                             "/index.html"
+ */
+class html_attribute {
+    /** the name, lower case for HTML elements (the parser lower-cases it) */
+    name : string;
+    /** the value, with character references already decoded */
+    value : string;
+    /** the namespace of a namespaced attribute (html_namespace.xlink, .xml, .xmlns), or html_namespace.none */
+    namespace : _int64 = 0;
+    /** the prefix of a namespaced attribute ("xlink" in `xlink:href`), or "" */
+    prefix : string = "";
+
+    /** an attribute without a namespace */
+    html_attribute(name: string, value: string) {
+        self->name = name;
+        self->value = value;
+    }
+}
+
+/**
+ * The namespaces the parser knows, as numbers. Elements live in html, svg or mathml; attributes of foreign
+ * elements may be in xlink, xml or xmlns.
+ *
+ *     html_namespace.name_of(html_namespace.svg)      "svg"
+ *     html_namespace.uri_of(html_namespace.svg)       "http://www.w3.org/2000/svg"
+ */
+class html_namespace {
+    /** no namespace (ordinary attributes) */
+    static const none : _int64 = 0;
+    /** the HTML namespace */
+    static const html : _int64 = 1;
+    /** the MathML namespace */
+    static const mathml : _int64 = 2;
+    /** the SVG namespace */
+    static const svg : _int64 = 3;
+    /** the XLink namespace (attributes `xlink:*`) */
+    static const xlink : _int64 = 4;
+    /** the XML namespace (attributes `xml:*`) */
+    static const xml : _int64 = 5;
+    /** the XMLNS namespace (attributes `xmlns` and `xmlns:*`) */
+    static const xmlns : _int64 = 6;
+
+    /** the short name: "html", "mathml", "svg", "xlink", "xml", "xmlns", or "" for none */
+    static def name_of(ns: _int64) : string {
+        when(ns) {
+            html -> { return "html"; }
+            mathml -> { return "mathml"; }
+            svg -> { return "svg"; }
+            xlink -> { return "xlink"; }
+            xml -> { return "xml"; }
+            xmlns -> { return "xmlns"; }
+            else -> { return ""; }
+        }
+    }
+
+    /** the namespace URI the DOM uses, or "" for none */
+    static def uri_of(ns: _int64) : string {
+        when(ns) {
+            html -> { return "http://www.w3.org/1999/xhtml"; }
+            mathml -> { return "http://www.w3.org/1998/Math/MathML"; }
+            svg -> { return "http://www.w3.org/2000/svg"; }
+            xlink -> { return "http://www.w3.org/1999/xlink"; }
+            xml -> { return "http://www.w3.org/XML/1998/namespace"; }
+            xmlns -> { return "http://www.w3.org/2000/xmlns/"; }
+            else -> { return ""; }
+        }
+    }
+}
+
+/**
+ * A token the tokenizer hands to the tree builder: a run of characters, a start tag, an end tag, a comment,
+ * a doctype or the end of the input. One class for all kinds; `kind` says which fields mean something.
+ *
+ * Characters come in runs of one kind - plain characters, white space (space, tab, line feed, form feed) or
+ * U+0000 - because the tree builder treats the three kinds differently, and a run is processed in one step
+ * where the specification processes a character at a time (parse5 does the same).
+ */
+class html_token {
+    /** kind: a run of characters that are neither white space nor U+0000, in `data` */
+    static const characters : _int64 = 0;
+    /** kind: a run of white space, in `data` */
+    static const whitespace : _int64 = 1;
+    /** kind: a run of U+0000 characters, in `data` */
+    static const null_characters : _int64 = 2;
+    /** kind: a start tag (`name`, `attributes`, `self_closing`) */
+    static const start_tag : _int64 = 3;
+    /** kind: an end tag (`name`) */
+    static const end_tag : _int64 = 4;
+    /** kind: a comment, its text in `data` */
+    static const comment : _int64 = 5;
+    /** kind: a doctype (`name`, `public_id`, `system_id`, `force_quirks`) */
+    static const doctype : _int64 = 6;
+    /** kind: the end of the input */
+    static const eof : _int64 = 7;
+
+    /** which of the kinds above */
+    kind : _int64;
+    /** the tag name (lower case) of a tag; the name of a doctype, "" when the doctype has none (see `name_missing`) */
+    name : string = "";
+    /** true for a doctype written without a name (`<!DOCTYPE>`) */
+    name_missing : bool = false;
+    /** the characters of a character run or the text of a comment */
+    data : string = "";
+    /** the attributes of a start tag, in the order written, duplicates removed (the first wins) */
+    attributes : list<html_attribute> = new list<html_attribute>();
+    /** a start tag written `<br/>` */
+    self_closing : bool = false;
+    /** set by the tree builder when it accepted the self-closing flag */
+    self_closing_acknowledged : bool = false;
+    /** the public identifier of a doctype, or null when there is none */
+    public_id : string? = null;
+    /** the system identifier of a doctype, or null when there is none */
+    system_id : string? = null;
+    /** a doctype that puts the document in quirks mode because of how it was written */
+    force_quirks : bool = false;
+
+    /** a token of `kind` */
+    html_token(kind: _int64) {
+        self->kind = kind;
+    }
+
+    /** a character run of `kind` (characters, whitespace or null_characters) */
+    static def of_characters(kind: _int64, data: string) : html_token {
+        t := new html_token(kind);
+        t.data = data;
+        return t;
+    }
+
+    /** the value of attribute `name`, or null when the tag has none */
+    def attribute(name: string) : string? {
+        foreach(a in attributes) {
+            if(a.name == name) {
+                return a.value;
+            }
+        }
+        return null;
+    }
+
+    /** true for a character run of any of the three kinds */
+    def is_character_run() : bool {
+        return kind <= null_characters;
+    }
+
+    /** a short description for messages and tests: `StartTag a`, `Character "x"` */
+    def describe() : string {
+        when(kind) {
+            characters, whitespace, null_characters -> { return "Character \"" + data + "\""; }
+            start_tag -> { return "StartTag " + name; }
+            end_tag -> { return "EndTag " + name; }
+            comment -> { return "Comment \"" + data + "\""; }
+            doctype -> { return "DOCTYPE " + name; }
+            else -> { return "EOF"; }
+        }
+    }
+}
+
+/** what receives the tokens of an html_tokenizer: the tree builder, or a test */
+interface html_token_sink {
+    /** one token; character runs arrive as one token per run */
+    def on_token(token: html_token);
+}
