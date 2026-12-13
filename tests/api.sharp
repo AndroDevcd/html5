@@ -1,0 +1,118 @@
+mod html5_tests_api;
+
+import ( std.testing, std.io, std.text, html5 )
+
+/**
+ * The API as the README shows it: parsing, the tree, selectors, text and attributes, fragments, writing back.
+ * These are the examples of the README, run.
+ */
+
+def page() : string {
+    return `
+        <!DOCTYPE html>
+        <html lang="en">
+        <head><title>Shop &amp; more</title></head>
+        <body>
+          <article class="post featured" id="first">
+            <h2>Hello</h2>
+            <p>Read <a href="/a">this</a> and <a href="/b" rel="nofollow">that</a>.
+            <p>No link here.
+          </article>
+          <article class="post">
+            <h2>Second</h2>
+            <p><a href="/c">one more</a>
+          </article>
+          <svg viewBox="0 0 10 10"><circle r="4"/></svg>
+        </body>
+        </html>
+    `;
+}
+
+tests "html5.api" {
+    test "a page: document, title, elements, text and attributes" {
+        doc := html5.parse(page());
+        expect(doc.mode).should_be("no-quirks");
+        expect(doc.title()).should_be("Shop & more");
+        expect(doc.root()!!.attribute("lang") ?: "").should_be("en");
+        links := doc.select("article a[href]");
+        expect(links.size()).should_be(3);
+        hrefs := new list<string>();
+        foreach(a in links) {
+            hrefs.add(a.attribute("href") ?: "");
+        }
+        expect(io_strings.join(hrefs, " ")).should_be("/a /b /c");
+        expect(doc.first("article.featured h2")!!.text()).should_be("Hello");
+        expect(doc.first("a[rel]")!!.has_attribute("rel"), "the second link has rel");
+        expect(io_strings.trim(doc.first("#first p")!!.text())).should_be("Read this and that.");
+        expect(doc.first("#first")!!.children().size()).should_be(3);
+        expect(doc.first("h2")!!.parent()!!.id()).should_be("first");
+        expect(doc.first("a")!!.name()).should_be("a");
+        expect(doc.first("circle")!!.namespace_name()).should_be("svg");
+        expect(doc.first("svg")!!.attribute("viewBox") ?: "").should_be("0 0 10 10");
+        expect_null(doc.first("nothing"));
+        expect(doc.select("article").at(1).classes().size()).should_be(1);
+        expect(doc.first("article")!!.has_class("featured"), "class words");
+    }
+    test "broken markup is repaired the way a browser does it" {
+        doc := html5.parse("<table>text<tr><td>cell</table>");
+        expect(doc.body()!!.to_html()).should_be("<body>text<table><tbody><tr><td>cell</td></tr></tbody></table></body>");
+        expect(html5.parse("<b><i>x</b>y</i>").body()!!.inner_html()).should_be("<b><i>x</i></b><i>y</i>");
+        expect(html5.parse("<p>one<p>two").select("p").size()).should_be(2);
+        expect(html5.parse("<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\"><p>x").mode).should_be("quirks");
+        expect(html5.parse("x").mode).should_be("quirks");
+        expect(html5.parse("<!DOCTYPE html>x").mode).should_be("no-quirks");
+    }
+    test "fragments with a context element" {
+        frag := html5.parse_fragment("<li>one<li>two", "ul");
+        expect(frag.children().size()).should_be(2);
+        expect(frag.to_html()).should_be("<li>one</li><li>two</li>");
+        cells := html5.parse_fragment("<td>1<td>2", "tr");
+        expect(cells.to_html()).should_be("<td>1</td><td>2</td>");
+        expect(html5.parse_fragment("<td>1", "div").to_html()).should_be("1");
+        path := html5.parse_fragment("<path d=M0/>", new html_element("svg", html_namespace.svg)).children().at(0);
+        expect(path.namespace_name()).should_be("svg");
+    }
+    test "writing back: to_html and inner_html, and the serializer's escapes" {
+        doc := html5.parse("<p class=x>a &lt; b &amp; \"c\"</p>");
+        p := doc.first("p")!!;
+        expect(p.to_html()).should_be("<p class=\"x\">a &lt; b &amp; \"c\"</p>");
+        expect(p.inner_html()).should_be("a &lt; b &amp; \"c\"");
+        expect(doc.to_html()).should_be("<html><head></head><body><p class=\"x\">a &lt; b &amp; \"c\"</p></body></html>");
+        expect(html5.serialize(p)).should_be(p.to_html());
+    }
+    test "a compiled selector is used again and again" {
+        links := html5.selector("a[href^=\"/\"]");
+        doc := html5.parse(page());
+        expect(links.select(doc).size()).should_be(3);
+        expect(links.count(doc.select("article").at(1))).should_be(1);
+        expect(links.matches(doc.first("a")!!), "matches one element");
+        expect(links.first(doc)!!.text()).should_be("this");
+    }
+    test "the tree can be changed" {
+        doc := html5.parse("<ul><li>a</li></ul>");
+        ul := doc.first("ul")!!;
+        item := new html_element("li", html_namespace.html);
+        item.append(new html_text("b"));
+        ul.append(item);
+        ul.insert_before(new html_comment("first"), ul.first_child()!!);
+        item.set_attribute("class", "new");
+        expect(ul.to_html()).should_be("<ul><!--first--><li>a</li><li class=\"new\">b</li></ul>");
+        ul.remove(ul.children().at(0));
+        expect(ul.text()).should_be("b");
+        expect(ul.nodes().size()).should_be(2);
+    }
+    test "the tokenizer alone" {
+        collector := new token_list();
+        new html_tokenizer("<p class=a>Hi &amp; bye", collector).run();
+        expect(io_strings.join(collector.seen, ", ")).should_be("StartTag p, Character \"Hi\", Character \" \", Character \"&\", Character \" \", Character \"bye\", EOF");
+    }
+}
+
+/** a sink that keeps the description of every token */
+class token_list : html_token_sink {
+    seen : list<string> = new list<string>();
+
+    override def on_token(token: html_token) {
+        seen.add(token.describe());
+    }
+}

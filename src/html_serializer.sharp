@@ -26,8 +26,14 @@ class html_serializer {
         return out.build();
     }
 
-    /** the children of the node (of a template: its content) */
+    /** the children of the node (of a template: its content; of a void element: nothing) */
     static def inner(node: html_node) : string {
+        if(node is html_element) {
+            e := node as html_element;
+            if(e.namespace == html_namespace.html && html_tags.is_void(e.tag)) {
+                return "";
+            }
+        }
         out := new char_buffer(1024);
         write_children(node, out);
         return out.build();

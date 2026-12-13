@@ -1,0 +1,366 @@
+mod html5_tests_selectors;
+
+import ( std.testing, std.io, std.text, html5 )
+
+/**
+ * The selectors against css-select's own tests: the qwery suite over its fixture page (tests/data/selectors/
+ * qwery.html), the attribute tests with the case flags, and the detached-document cases, for the part of the
+ * grammar this package understands. Each test is a behaviour with named rows: the selector, then what it must
+ * find.
+ */
+
+@embed_dir("data/selectors", "*.html")
+class selector_files { }
+
+/** the qwery fixture page, parsed once */
+class qwery_page {
+    private static document : html_document? = null;
+
+    static def doc() : html_document {
+        if(document == null) {
+            document = html5.parse(fs_utils.read_text(selector_files.files(), "qwery.html"));
+        }
+        return document!!;
+    }
+}
+
+/** how many elements `selector` finds in the fixture page */
+def found(selector: string) : _int64 {
+    return qwery_page.doc().select(selector).size();
+}
+
+/** how many elements `selector` finds below the first element `context` finds */
+def found_in(selector: string, context: string) : _int64 {
+    root := qwery_page.doc().first(context)!!;
+    return root.select(selector).size();
+}
+
+/** the id of the first element `selector` finds, or "(none)" */
+def first_id(selector: string) : string {
+    e := qwery_page.doc().first(selector);
+    if(e == null) {
+        return "(none)";
+    }
+    return e!!.id();
+}
+
+/** the tag names of what `selector` finds, joined with spaces */
+def names_of(selector: string) : string {
+    names := new list<string>();
+    foreach(e in qwery_page.doc().select(selector)) {
+        names.add(e.name());
+    }
+    return io_strings.join(names, " ");
+}
+
+/** the ids of what `selector` finds in `root`, joined with spaces */
+def ids_in(root: html_node, selector: string) : string {
+    ids := new list<string>();
+    foreach(e in root.select(selector)) {
+        ids.add(e.id());
+    }
+    return io_strings.join(ids, " ");
+}
+
+/** the message of the exception `selector` throws when compiled, "" when it compiles */
+def rejection(selector: string) : string {
+    try {
+        html_selector.compile(selector);
+    } catch(e: html_selector_exception) {
+        return e.get_message();
+    }
+    return "";
+}
+
+tests "html5.selectors" {
+    tests "qwery" {
+        test "contexts: a selector runs below the node it is given, the node itself left out" {
+            expect(found(".a")).should_be(3);
+            expect(found_in(".a", "#boosh")).should_be(2);
+            expect(found_in("> .a", ".b")).should_be(1);
+            expect(found_in("> .b", "#boosh .b")).should_be(0);
+            expect(found_in("#booshTest", "#boosh")).should_be(1);
+            expect(found_in(".a.b #booshTest", "#boosh")).should_be(1);
+            expect(found_in(".a>#booshTest", "#boosh")).should_be(1);
+            expect(found_in(">.a>#booshTest", "#boosh")).should_be(1);
+            expect(found_in("#boosh", "#booshTest")).should_be(0);
+            expect(found_in("#boosh", "#lonelyBoosh")).should_be(0);
+            expect(found_in(".order-matters", "#order-matters")).should_be(4);
+            expect(found_in("*", "form")).should_be(3);
+        }
+        test "a selector list finds each element once" {
+            expect(found("#boosh,#boosh")).should_be(1);
+            expect(found("#boosh,.apples,#boosh")).should_be(1);
+            expect(found("#boosh div,#boosh span")).should_be(3);
+        }
+        test "ids, classes and types" {
+            expect(first_id("#boosh")).should_be("boosh");
+            expect(found("h1")).should_be(2);
+            expect(found("#boosh #booshTest")).should_be(1);
+            expect(found(".a.b #booshTest")).should_be(1);
+            expect(found("#boosh>.a>#booshTest")).should_be(1);
+            expect(found(".a>#booshTest")).should_be(1);
+            expect(found("#boosh .a")).should_be(2);
+            expect(found("#boosh div.a")).should_be(1);
+            expect(found("#boosh div")).should_be(2);
+            expect(found("#boosh span")).should_be(1);
+            expect(found("#boosh div div")).should_be(1);
+            expect(found("a.odd")).should_be(1);
+            expect(found(".class-with-dashes")).should_be(1);
+            expect(found("#boosh *")).should_be(4);
+            expect(found("DIV#boosh")).should_be(1);
+        }
+        test "deep relationships: tight and loose combinators mixed" {
+            expect(found("div#fixtures > div a")).should_be(5);
+            expect(found(".direct-descend > .direct-descend .lvl2")).should_be(1);
+            expect(found(".direct-descend > .direct-descend div")).should_be(1);
+            expect(found("div#fixtures div ~ a div")).should_be(0);
+            expect(found(".direct-descend > .direct-descend > .direct-descend ~ .lvl2")).should_be(0);
+        }
+        test "attributes" {
+            expect(first_id("#boosh div[test]")).should_be("booshTest");
+            expect(first_id("#boosh div[test=fg]")).should_be("booshTest");
+            expect(found("em[rel~=\"copyright\"]")).should_be(1);
+            expect(found("em[nopass~=\"copyright\"]")).should_be(0);
+            expect(found("[foo^=\"bar\"]")).should_be(1);
+            expect(first_id("div#attr-test3.found.you[title=\"whatup duders\"]")).should_be("attr-test3");
+            expect(first_id("#attributes div[unique-test]")).should_be("attr-test-1");
+            expect(first_id("#attributes div[test=\"two-foo\"]")).should_be("attr-test-2");
+            expect(first_id("#attributes div[test='two-foo']")).should_be("attr-test-2");
+            expect(first_id("#attributes div[test=two-foo]")).should_be("attr-test-2");
+            expect(first_id("#attributes div[test~=three]")).should_be("attr-test-3");
+            expect(first_id("#attributes div[test|=\"two-foo\"]")).should_be("attr-test-2");
+            expect(first_id("#attributes div[test|=two]")).should_be("attr-test-2");
+            expect(first_id("#attributes a[href=\"#aname\"]")).should_be("attr-test-4");
+            expect(first_id("#attributes div[test^=two]")).should_be("attr-test-2");
+            expect(first_id("#attributes div[test$=foo]")).should_be("attr-test-2");
+            expect(first_id("#attributes div[test*=hree]")).should_be("attr-test-3");
+            expect(found("[-data-attr]")).should_be(3);
+        }
+        test "child, adjacent and sibling combinators" {
+            expect(found("#direct-descend > .direct-descend")).should_be(2);
+            expect(found("#direct-descend > .direct-descend > .lvl2")).should_be(3);
+            expect(found("#sibling-selector ~ .sibling-selector")).should_be(2);
+            expect(found("#sibling-selector ~ div.sibling-selector")).should_be(2);
+            expect(found("#sibling-selector + div.sibling-selector")).should_be(1);
+            expect(found("#sibling-selector + .sibling-selector")).should_be(1);
+            expect(found(".parent .oldest ~ .sibling")).should_be(4);
+            expect(found(".parent .middle ~ .sibling")).should_be(2);
+            expect(found(".parent .middle ~ h4")).should_be(1);
+            expect(found(".parent .middle ~ h4.younger")).should_be(1);
+            expect(found(".parent .middle ~ h3")).should_be(0);
+            expect(found(".parent .middle ~ h2")).should_be(0);
+            expect(found(".parent .youngest ~ .sibling")).should_be(0);
+            expect(found(".parent .oldest + .sibling")).should_be(1);
+            expect(found(".parent .middle + .sibling")).should_be(1);
+            expect(found(".parent .middle + h4")).should_be(1);
+            expect(found(".parent .middle + h3")).should_be(0);
+            expect(found(".parent .middle + h2")).should_be(0);
+            expect(found(".parent .youngest + .sibling")).should_be(0);
+        }
+        test "a selector that starts with a combinator is relative to the node it runs on" {
+            expect(found_in("> .direct-descend", "#direct-descend")).should_be(2);
+            expect(found_in("~ .sibling-selector", "#sibling-selector")).should_be(2);
+            expect(found_in("+ .sibling-selector", "#sibling-selector")).should_be(1);
+            expect(found_in("> .tokens a", ".idless")).should_be(1);
+        }
+        test "quoted values keep their spaces and symbols" {
+            expect(first_id("div .tokens[title=\"one\"]")).should_be("token-one");
+            expect(first_id("div .tokens[title=\"one two\"]")).should_be("token-two");
+            expect(first_id("div .tokens[title=\"one two three #%\"]")).should_be("token-three");
+            expect(first_id("div .tokens[title='one two three #%'] a")).should_be("token-four");
+            expect(first_id("div .tokens[title=\"one two three #%\"] a[href$=foo] div")).should_be("token-five");
+            expect(found("#spaced-tokens    p    em    a")).should_be(1);
+        }
+        test "results come in document order" {
+            expect(names_of("#order-matters .order-matters")).should_be("p a em b");
+        }
+        test "pseudo-classes on children" {
+            expect(found(".odd:not(div)")).should_be(1);
+            expect(found("#pseudos div:first-child")).should_be(1);
+            expect(html_selector.compile("#pseudos div:first-child").first(qwery_page.doc())!!.has_class("pseudo-1"), "the first child is .pseudo-1");
+            expect(found("#pseudos div:last-child")).should_be(1);
+            expect(found("ol > li[attr=\"boosh\"]:last-child")).should_be(1);
+            expect(first_id("ol > li[attr=\"boosh\"]:last-child")).should_be("attr-child-boosh");
+            expect(found("#pseudos :nth-child(odd)")).should_be(4);
+            expect(found("#pseudos div:nth-child(odd)")).should_be(3);
+            expect(found("#pseudos div:nth-child(even)")).should_be(3);
+            expect(html_selector.compile("#pseudos div:nth-child(2)").first(qwery_page.doc())!!.has_class("pseudo-2"), "the second child is .pseudo-2");
+            expect(found("#pseudos :nth-child(3n+1)")).should_be(3);
+            expect(found("#pseudos :nth-child(+3n-2)")).should_be(3);
+            expect(found("#pseudos :nth-child(-n+6)")).should_be(6);
+            expect(found("#pseudos :nth-child(-n+5)")).should_be(5);
+            expect(qwery_page.doc().select("#pseudos :nth-child(3n+2)").at(1).name()).should_be("a");
+            expect(found("#pseudos :nth-last-child(odd)")).should_be(4);
+            expect(found("#pseudos div:nth-last-child(odd)")).should_be(3);
+            expect(found("#pseudos div:nth-last-child(even)")).should_be(3);
+            expect(html_selector.compile("#pseudos div:nth-last-child(6)").first(qwery_page.doc())!!.has_class("pseudo-2"), "the sixth from the end is .pseudo-2");
+            expect(found("#pseudos :nth-last-child(3n+1)")).should_be(3);
+            expect(found("#pseudos :nth-last-child(3n-2)")).should_be(3);
+            expect(found("#pseudos :nth-last-child(-n+6)")).should_be(6);
+            expect(found("#pseudos :nth-last-child(-n+5)")).should_be(5);
+        }
+        test "pseudo-classes of type" {
+            expect(found("#pseudos div:nth-of-type(3n+1)")).should_be(2);
+            expect(found("#pseudos a:nth-of-type(3n+1)")).should_be(1);
+            expect(found("#pseudos a:nth-of-type(3n)")).should_be(0);
+            expect(found("#pseudos a:nth-of-type(odd)")).should_be(1);
+            expect(found("#pseudos a:nth-of-type(1)")).should_be(1);
+            expect(found("#pseudos div:nth-last-of-type(3n+1)")).should_be(2);
+            expect(found("#pseudos a:nth-last-of-type(3n+1)")).should_be(1);
+            expect(html_selector.compile("#pseudos div:nth-last-of-type(5)").first(qwery_page.doc())!!.has_class("pseudo-2"), "the fifth div from the end is .pseudo-2");
+            expect(found("#pseudos a:first-of-type")).should_be(1);
+            expect(found("#pseudos div:last-of-type")).should_be(1);
+            expect(found("#pseudos a:only-of-type")).should_be(1);
+            expect(found("#pseudos div:only-of-type")).should_be(0);
+        }
+        test "matches() asks about one element" {
+            element := qwery_page.doc().first("#attr-child-boosh")!!;
+            expect(html_selector.compile("li").matches(element), "li");
+            expect(html_selector.compile("*").matches(element), "*");
+            expect(html_selector.compile("#attr-child-boosh").matches(element), "#id");
+            expect(html_selector.compile("[attr]").matches(element), "[attr]");
+            expect(html_selector.compile("[attr=boosh]").matches(element), "[attr=val]");
+            expect_false(html_selector.compile("div").matches(element));
+            expect_false(html_selector.compile("#foo").matches(element));
+            expect_false(html_selector.compile("[foo]").matches(element));
+            expect_false(html_selector.compile("[attr=foo]").matches(element));
+            expect(html_selector.compile("li#attr-child-boosh[attr=boosh]").matches(element), "tag#id[attr=val]");
+            expect_false(html_selector.compile("div#attr-child-boosh[attr=boosh]").matches(element));
+            expect(html_selector.compile("ol li").matches(element), "ol li");
+            expect(html_selector.compile("ol>li").matches(element), "ol>li");
+            expect(html_selector.compile("ol>li+li").matches(element), "ol>li+li");
+            expect(html_selector.compile("ol#list li#attr-child-boosh[attr=boosh]").matches(element), "ol#list li#id[attr]");
+            expect_false(html_selector.compile("ol#list>li#attr-child-boosh[attr=boosh]").matches(element));
+            expect(html_selector.compile("ol ol li#attr-child-boosh[attr=boosh]").matches(element), "ol ol li#id[attr]");
+            token_four := qwery_page.doc().first("#token-four")!!;
+            expect(html_selector.compile("div#fixtures>div a").matches(token_four), "an ambiguous middle tag needs backtracking");
+        }
+    }
+
+    tests "documents" {
+        test "a detached fragment is searched like a page" {
+            frag := html5.parse_fragment("<div class=\"d i v\"><p id=\"oooo\"><em></em><em id=\"emem\"></em></p></div><p id=\"sep\"><div class=\"a\"><span></span></div></p>", "div");
+            expect(frag.select(".a span").size()).should_be(1);
+            expect(frag.select("> div p em").size()).should_be(2);
+            expect(frag.select("#emem").size()).should_be(1);
+            expect(frag.select(".d.i #emem").size()).should_be(1);
+            expect(frag.select(".d #oooo #emem").size()).should_be(1);
+            expect(frag.select("> div #oooo").size()).should_be(1);
+            emem := frag.first("#emem")!!;
+            expect(emem.select("#oooo").size()).should_be(0);
+            expect(emem.select("#sep").size()).should_be(0);
+        }
+        test "another document" {
+            doc := html5.parse("<div id=\"hsoob\"><div class=\"a b\"><div class=\"d e sib\" test=\"fg\" id=\"booshTest\"><p><span id=\"spanny\"></span></p></div><em nopass=\"copyrighters\" rel=\"copyright booshrs\" test=\"f g\" class=\"sib\"></em><span class=\"h i a sib\"></span></div><p class=\"odd\"></p></div><div id=\"lonelyHsoob\"></div>");
+            expect(ids_in(doc, "#hsoob")).should_be("hsoob");
+            expect(doc.select("#hsoob .a").size()).should_be(2);
+            expect(doc.select("#hsoob div.a").size()).should_be(1);
+            expect(doc.select("#hsoob div").size()).should_be(2);
+            expect(doc.select("#hsoob span").size()).should_be(2);
+            expect(doc.select("#hsoob div div").size()).should_be(1);
+            expect(doc.select("p.odd").size()).should_be(1);
+            expect(doc.select(".d ~ .sib").size()).should_be(2);
+            expect(doc.select(".a .d + .sib").size()).should_be(1);
+            expect(doc.select("#hsoob > div > .h").size()).should_be(1);
+            expect(doc.select(".a .d ~ .sib[test=\"f g\"]").size()).should_be(1);
+            expect(doc.select("#hsoob #spanny").size()).should_be(1);
+            expect(doc.select(".a #spanny").size()).should_be(1);
+            expect(doc.select(".a #booshTest #spanny").size()).should_be(1);
+            expect(doc.body()!!.select("> #hsoob").size()).should_be(1);
+            hsoob := doc.first("#hsoob")!!;
+            expect(hsoob.select("#spanny").size()).should_be(1);
+            expect(hsoob.select(".a #spanny").size()).should_be(1);
+            expect(hsoob.select(".a #booshTest #spanny").size()).should_be(1);
+            expect(hsoob.select(".a > #booshTest").size()).should_be(1);
+            expect(doc.first("#spanny")!!.select("#booshTest").size()).should_be(0);
+            expect(doc.first("#lonelyHsoob")!!.select("#booshTest").size()).should_be(0);
+        }
+    }
+
+    tests "attributes" {
+        test "the i flag compares without regard to case, for every operator" {
+            // a fragment, as in css-select's test: with a document, html / head / body would match `!=` too
+            doc := html5.parse_fragment("<div data-foo=\"In the end, it doesn't really matter.\"></div><div data-foo=\"Indeed-that's a delicate matter.\">", "div");
+            expect(doc.select("[data-foo=\"indeed-that's a delicate matter.\" i]").size()).should_be(1);
+            expect(doc.select("[data-foo=\"inDeeD-THAT's a DELICATE matteR.\" i]").size()).should_be(1);
+            expect(doc.select("[data-foo=\"indeed-that's a delicate matter.\"]").size()).should_be(0);
+            expect(doc.select("[data-foo^=IN i]").size()).should_be(2);
+            expect(doc.select("[data-foo^=iN i]").size()).should_be(2);
+            expect(doc.select("[data-foo^=IN]").size()).should_be(0);
+            expect(doc.select("[data-foo$=\"MATTER.\" i]").size()).should_be(2);
+            expect(doc.select("[data-foo$=\"MaTtEr.\" i]").size()).should_be(2);
+            expect(doc.select("[data-foo!=\"indeed-that's a delicate matter.\" i]").size()).should_be(1);
+            expect(doc.select("[data-foo!=\"inDeeD-THAT's a DELICATE matteR.\" i]").size()).should_be(1);
+            expect(doc.select("[data-foo*=IT i]").size()).should_be(1);
+            expect(doc.select("[data-foo*=tH i]").size()).should_be(2);
+            expect(doc.select("[data-foo|=indeed i]").size()).should_be(1);
+            expect(doc.select("[data-foo|=inDeeD i]").size()).should_be(1);
+            expect(doc.select("[data-foo~=IT i]").size()).should_be(1);
+            expect(doc.select("[data-foo~=dElIcAtE i]").size()).should_be(1);
+        }
+        test "white space inside a value is not a word separator" {
+            doc := html5.parse("<i class=\"foo bar\"></i>");
+            expect(doc.select("[class~=foo]").size()).should_be(0);
+            expect(doc.select("[class~=bar]").size()).should_be(0);
+            expect(doc.select("[class~=\"foo bar\"]").size()).should_be(1);
+            expect(doc.select("[class~=\"FOO BAR\" i]").size()).should_be(1);
+        }
+        test "values that can never match" {
+            doc := html5.parse("<div foo=\"baz bar\"></div><div foo=\"\"></div>");
+            expect(doc.select("[foo~='baz bar']").size()).should_be(0);
+            expect(doc.select("[foo~='']").size()).should_be(0);
+            expect(doc.select("[foo$='']").size()).should_be(0);
+            expect(doc.select("[foo*='']").size()).should_be(0);
+            expect(doc.select("[foo^='']").size()).should_be(0);
+            expect(doc.select("[foo='']").size()).should_be(1);
+        }
+        test "the attributes HTML treats as case insensitive compare so by themselves" {
+            doc := html5.parse("<input type=\"TEXT\"><a rel=\"NoFollow\" data-x=\"ABC\"></a>");
+            expect(doc.select("input[type=text]").size()).should_be(1);
+            expect(doc.select("a[rel~=nofollow]").size()).should_be(1);
+            expect(doc.select("a[data-x=abc]").size()).should_be(0);
+            expect(doc.select("a[data-x=abc i]").size()).should_be(1);
+            expect(doc.select("input[type=text s]").size()).should_be(0);
+        }
+    }
+
+    tests "grammar" {
+        test "escapes, comments and odd spacing are read" {
+            doc := html5.parse("<div id=\"1a\" class=\"x.y\"></div><p data-k=\"v\"></p>");
+            expect(doc.select("#\\31 a").size()).should_be(1);
+            expect(doc.select(".x\\.y").size()).should_be(1);
+            expect(doc.select("div /* a comment */ , p").size()).should_be(2);
+            expect(doc.select("[ data-k = v ]").size()).should_be(1);
+            expect(doc.select("div\n,\tp").size()).should_be(2);
+            expect(doc.select("body>div").size()).should_be(1);
+            expect(doc.select("body >div").size()).should_be(1);
+            expect(doc.select("body> div").size()).should_be(1);
+        }
+        test ":empty, :root, :only-child, :is and :where" {
+            doc := html5.parse("<div id=a></div><div id=b> </div><div id=c><!-- x --></div><div id=d>t</div><div id=e><span></span></div>");
+            expect(ids_in(doc, "div:empty")).should_be("a b c");
+            expect(ids_in(doc, ":root")).should_be("");
+            expect(doc.select(":root").size()).should_be(1);
+            expect(doc.select(":root").at(0).name()).should_be("html");
+            expect(ids_in(doc, "span:only-child")).should_be("");
+            expect(doc.select("span:only-child").size()).should_be(1);
+            expect(ids_in(doc, "div:is(#a, #d)")).should_be("a d");
+            expect(ids_in(doc, "div:where(#b):not(:empty)")).should_be("");
+            expect(ids_in(doc, "div:not(#a):not(#b, #c)")).should_be("d e");
+        }
+        test "a selector that is not understood is refused with a reason" {
+            expect(rejection("")).should_contain("empty selector");
+            expect(rejection("div >")).should_contain("end with a combinator");
+            expect(rejection("div > > p")).should_contain("two combinators");
+            expect(rejection("[a=b")).should_contain("expected `]`");
+            expect(rejection("[a~b]")).should_contain("expected `=`");
+            expect(rejection(":nth-child(x)")).should_contain("an+b");
+            expect(rejection(":not(div")).should_contain("expected `)`");
+            expect(rejection(":hover")).should_contain("not supported");
+            expect(rejection("div::before")).should_contain("not supported");
+            expect(rejection("a ) b")).should_contain("expected a selector");
+            expect(rejection("ol > li:nth-child(2n+1)")).should_be("");
+        }
+    }
+}
