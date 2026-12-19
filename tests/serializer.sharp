@@ -24,9 +24,9 @@ def tree_dump(node: html_node) : string {
     return out.build();
 }
 
-def dump_one(node: html_node, depth: _int64, out: string_builder) {
+def dump_one(node: html_node, depth: long, out: string_builder) {
     out.append("| ");
-    for(k : _int64 = 0; k < depth; k++) {
+    for(k : long = 0; k < depth; k++) {
         out.append("  ");
     }
     if(node is html_element) {
@@ -39,7 +39,7 @@ def dump_one(node: html_node, depth: _int64, out: string_builder) {
         io_strings.sort(names);
         foreach(line in names) {
             out.append("| ");
-            for(k : _int64 = 0; k <= depth; k++) {
+            for(k : long = 0; k <= depth; k++) {
                 out.append("  ");
             }
             out.append(line).append("\n");
@@ -70,7 +70,7 @@ def document_inputs(text: string) : list<string> {
     in_data : bool = false;
     is_fragment : bool = false;
     is_script : bool = false;
-    for(i : _int64 = 0; i < lines.size(); i++) {
+    for(i : long = 0; i < lines.size(); i++) {
         line := lines.at(i);
         if(line == "#data") {
             if(in_data || data.size() > 0) {
@@ -157,7 +157,7 @@ def has_nested(root: html_node, name: string) : bool {
 /** every document case of the tree-construction files whose tree can round trip: parse, write, parse, same tree */
 def run_round_trips() : string {
     failed := new list<string>();
-    total : _int64 = 0;
+    total : long = 0;
     foreach(name in fs_utils.all_files(round_trip_files.files(), "")) {
         foreach(input in document_inputs(fs_utils.read_text(round_trip_files.files(), name))) {
             if(!round_trip_possible(input)) {

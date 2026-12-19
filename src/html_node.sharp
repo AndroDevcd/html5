@@ -72,13 +72,13 @@ class html_node {
     }
 
     /** the position of this node among its parent's child nodes, or -1 */
-    def index() : _int64 {
+    def index() : long {
         p := parent_node;
         if(p == null) {
             return 0 - 1;
         }
         kids := p!!.child_nodes;
-        for(k : _int64 = 0; k < kids.size(); k++) {
+        for(k : long = 0; k < kids.size(); k++) {
             if((kids.at(k) as object) == (self as object)) {
                 return k;
             }
@@ -93,7 +93,7 @@ class html_node {
             return null;
         }
         kids := p!!.child_nodes;
-        for(k : _int64 = index() + 1; k < kids.size(); k++) {
+        for(k : long = index() + 1; k < kids.size(); k++) {
             if(kids.at(k) is html_element) {
                 return kids.at(k) as html_element;
             }
@@ -108,7 +108,7 @@ class html_node {
             return null;
         }
         kids := p!!.child_nodes;
-        for(k : _int64 = index() - 1; k >= 0; k--) {
+        for(k : long = index() - 1; k >= 0; k--) {
             if(kids.at(k) is html_element) {
                 return kids.at(k) as html_element;
             }
@@ -127,7 +127,7 @@ class html_node {
     /** add `child` before the child node `before` (at the end when `before` is not a child). Returns this node. */
     def insert_before(child: html_node, before: html_node) : self {
         child.detach();
-        at : _int64 = before.index();
+        at : long = before.index();
         if((before.parent_node as object) != (self as object) || at < 0) {
             child.parent_node = self;
             child_nodes.add(child);
@@ -144,7 +144,7 @@ class html_node {
         if(p == null) {
             return;
         }
-        at : _int64 = index();
+        at : long = index();
         if(at >= 0) {
             p!!.child_nodes.remove_at(at);
         }
@@ -324,16 +324,16 @@ class html_element base html_node {
     /** the tag name, lower case for HTML */
     tag_name : string;
     /** html_namespace.html, .svg or .mathml */
-    namespace : _int64;
+    namespace : long;
     /** the attributes in document order; a name occurs once */
     attributes : list<html_attribute>;
     /** the number of the tag name in html_tags (unknown for a name the parser has no rule for); what the parser works with */
-    tag : _int64 = 0;
+    tag : long = 0;
     /** the content of a <template> element; null for every other element */
     template_content : html_fragment? = null;
 
     /** an element with these attributes (the list is kept, not copied) */
-    html_element(name: string, namespace: _int64, attributes: list<html_attribute>) {
+    html_element(name: string, namespace: long, attributes: list<html_attribute>) {
         self->tag_name = name;
         self->namespace = namespace;
         self->attributes = attributes;
@@ -341,7 +341,7 @@ class html_element base html_node {
     }
 
     /** an element without attributes */
-    html_element(name: string, namespace: _int64) {
+    html_element(name: string, namespace: long) {
         self->tag_name = name;
         self->namespace = namespace;
         attributes = new list<html_attribute>();
@@ -404,7 +404,7 @@ class html_element base html_node {
 
     /** remove attribute `name` if there is one. Returns this element. */
     def remove_attribute(name: string) : self {
-        for(k : _int64 = 0; k < attributes.size(); k++) {
+        for(k : long = 0; k < attributes.size(); k++) {
             if(attributes.at(k).name == name) {
                 attributes.remove_at(k);
                 return self;

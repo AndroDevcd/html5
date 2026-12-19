@@ -17,7 +17,7 @@ class html_attribute {
     /** the value, with character references already decoded */
     value : string;
     /** the namespace of a namespaced attribute (html_namespace.xlink, .xml, .xmlns), or html_namespace.none */
-    namespace : _int64 = 0;
+    namespace : long = 0;
     /** the prefix of a namespaced attribute ("xlink" in `xlink:href`), or "" */
     prefix : string = "";
 
@@ -37,22 +37,22 @@ class html_attribute {
  */
 class html_namespace {
     /** no namespace (ordinary attributes) */
-    static const none : _int64 = 0;
+    static const none : long = 0;
     /** the HTML namespace */
-    static const html : _int64 = 1;
+    static const html : long = 1;
     /** the MathML namespace */
-    static const mathml : _int64 = 2;
+    static const mathml : long = 2;
     /** the SVG namespace */
-    static const svg : _int64 = 3;
+    static const svg : long = 3;
     /** the XLink namespace (attributes `xlink:*`) */
-    static const xlink : _int64 = 4;
+    static const xlink : long = 4;
     /** the XML namespace (attributes `xml:*`) */
-    static const xml : _int64 = 5;
+    static const xml : long = 5;
     /** the XMLNS namespace (attributes `xmlns` and `xmlns:*`) */
-    static const xmlns : _int64 = 6;
+    static const xmlns : long = 6;
 
     /** the short name: "html", "mathml", "svg", "xlink", "xml", "xmlns", or "" for none */
-    static def name_of(ns: _int64) : string {
+    static def name_of(ns: long) : string {
         when(ns) {
             html -> { return "html"; }
             mathml -> { return "mathml"; }
@@ -65,7 +65,7 @@ class html_namespace {
     }
 
     /** the namespace URI the DOM uses, or "" for none */
-    static def uri_of(ns: _int64) : string {
+    static def uri_of(ns: long) : string {
         when(ns) {
             html -> { return "http://www.w3.org/1999/xhtml"; }
             mathml -> { return "http://www.w3.org/1998/Math/MathML"; }
@@ -88,24 +88,24 @@ class html_namespace {
  */
 class html_token {
     /** kind: a run of characters that are neither white space nor U+0000, in `data` */
-    static const characters : _int64 = 0;
+    static const characters : long = 0;
     /** kind: a run of white space, in `data` */
-    static const whitespace : _int64 = 1;
+    static const whitespace : long = 1;
     /** kind: a run of U+0000 characters, in `data` */
-    static const null_characters : _int64 = 2;
+    static const null_characters : long = 2;
     /** kind: a start tag (`name`, `attributes`, `self_closing`) */
-    static const start_tag : _int64 = 3;
+    static const start_tag : long = 3;
     /** kind: an end tag (`name`) */
-    static const end_tag : _int64 = 4;
+    static const end_tag : long = 4;
     /** kind: a comment, its text in `data` */
-    static const comment : _int64 = 5;
+    static const comment : long = 5;
     /** kind: a doctype (`name`, `public_id`, `system_id`, `force_quirks`) */
-    static const doctype : _int64 = 6;
+    static const doctype : long = 6;
     /** kind: the end of the input */
-    static const eof : _int64 = 7;
+    static const eof : long = 7;
 
     /** which of the kinds above */
-    kind : _int64;
+    kind : long;
     /** the tag name (lower case) of a tag; the name of a doctype, "" when the doctype has none (see `name_missing`) */
     name : string = "";
     /** true for a doctype written without a name (`<!DOCTYPE>`) */
@@ -126,12 +126,12 @@ class html_token {
     force_quirks : bool = false;
 
     /** a token of `kind` */
-    html_token(kind: _int64) {
+    html_token(kind: long) {
         self->kind = kind;
     }
 
     /** a character run of `kind` (characters, whitespace or null_characters) */
-    static def of_characters(kind: _int64, data: string) : html_token {
+    static def of_characters(kind: long, data: string) : html_token {
         t := new html_token(kind);
         t.data = data;
         return t;

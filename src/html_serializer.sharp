@@ -106,11 +106,11 @@ class html_serializer {
 
     /** text with &, <, > and U+00A0 escaped */
     static def escape_text(text: string, out: char_buffer) {
-        d : _int8[] = text.data!!;
-        n : _int64 = sizeof(d);
-        start : _int64 = 0;
-        for(k : _int64 = 0; k < n; k++) {
-            c : _int64 = d[k];
+        d : char[] = text.data!!;
+        n : long = sizeof(d);
+        start : long = 0;
+        for(k : long = 0; k < n; k++) {
+            c : long = d[k];
             if(c == '&') {
                 out.append_range(d, start, k).append("&amp;");
                 start = k + 1;
@@ -131,11 +131,11 @@ class html_serializer {
 
     /** an attribute value with &, " and U+00A0 escaped */
     static def escape_attribute(text: string, out: char_buffer) {
-        d : _int8[] = text.data!!;
-        n : _int64 = sizeof(d);
-        start : _int64 = 0;
-        for(k : _int64 = 0; k < n; k++) {
-            c : _int64 = d[k];
+        d : char[] = text.data!!;
+        n : long = sizeof(d);
+        start : long = 0;
+        for(k : long = 0; k < n; k++) {
+            c : long = d[k];
             if(c == '&') {
                 out.append_range(d, start, k).append("&amp;");
                 start = k + 1;

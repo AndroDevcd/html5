@@ -30,16 +30,16 @@ class token_collector : html_token_sink {
 
 /** `\uXXXX` sequences in a double-escaped test string become their code points (a lone surrogate is kept as a three-byte sequence) */
 def unescape_double(text: string) : string {
-    d : _int8[] = text.data!!;
-    n : _int64 = sizeof(d);
+    d : char[] = text.data!!;
+    n : long = sizeof(d);
     out := new char_buffer(n);
-    i : _int64 = 0;
+    i : long = 0;
     while(i < n) {
         if(d[i] == '\\' && i + 5 < n + 0 && d[i + 1] == 'u') {
-            cp : _int64 = hex4(d, i + 2);
+            cp : long = hex4(d, i + 2);
             i += 6;
             if(cp >= 0xD800 && cp <= 0xDBFF && i + 5 < n + 0 && d[i] == '\\' && d[i + 1] == 'u') {
-                low : _int64 = hex4(d, i + 2);
+                low : long = hex4(d, i + 2);
                 if(low >= 0xDC00 && low <= 0xDFFF) {
                     cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
                     i += 6;
@@ -54,11 +54,11 @@ def unescape_double(text: string) : string {
     return out.build();
 }
 
-def hex4(d: _int8[], at: _int64) : _int64 {
-    value : _int64 = 0;
-    for(k : _int64 = 0; k < 4; k++) {
-        c : _int64 = d[at + k];
-        digit : _int64 = 0;
+def hex4(d: char[], at: long) : long {
+    value : long = 0;
+    for(k : long = 0; k < 4; k++) {
+        c : long = d[at + k];
+        digit : long = 0;
         if(c >= '0' && c <= '9') { digit = c - '0'; }
         else if(c >= 'a' && c <= 'f') { digit = c - 'a' + 10; }
         else { digit = c - 'A' + 10; }
@@ -70,12 +70,12 @@ def hex4(d: _int8[], at: _int64) : _int64 {
 /** the expected output with its strings unescaped (when the case is double escaped) and adjacent Character tokens joined */
 def normalize_expected(output: json_value, double_escaped: bool) : json_value {
     result := json_value.new_array();
-    for(i : _int64 = 0; i < output.size(); i++) {
+    for(i : long = 0; i < output.size(); i++) {
         token := output.at(i);
         kind := token.at(0).as_string();
         copy := json_value.new_array();
         copy.add_string(kind);
-        for(k : _int64 = 1; k < token.size(); k++) {
+        for(k : long = 1; k < token.size(); k++) {
             part := token.at(k);
             if(part.is_string()) {
                 text := part.as_string();
@@ -140,7 +140,7 @@ def tokens_as_json(tokens: list<html_token>) : json_value {
     return result;
 }
 
-def state_named(name: string) : _int64 {
+def state_named(name: string) : long {
     if(name == "PLAINTEXT state") { return html_tokenizer.plaintext; }
     if(name == "RCDATA state") { return html_tokenizer.rcdata; }
     if(name == "RAWTEXT state") { return html_tokenizer.rawtext; }
@@ -154,8 +154,8 @@ def run_tokenizer_file(file_name: string) : string {
     text := fs_utils.read_text(tokenizer_files.files(), file_name);
     cases := json.parse(text).member("tests");
     failed := new list<string>();
-    total : _int64 = 0;
-    for(i : _int64 = 0; i < cases.size(); i++) {
+    total : long = 0;
+    for(i : long = 0; i < cases.size(); i++) {
         c := cases.at(i);
         description := c.member("description").as_string();
         double_escaped : bool = c.bool_or("doubleEscaped", false);
@@ -165,7 +165,7 @@ def run_tokenizer_file(file_name: string) : string {
         states := new list<string>();
         if(c.has("initialStates")) {
             st := c.member("initialStates");
-            for(k : _int64 = 0; k < st.size(); k++) { states.add(st.at(k).as_string()); }
+            for(k : long = 0; k < st.size(); k++) { states.add(st.at(k).as_string()); }
         } else {
             states.add("Data state");
         }

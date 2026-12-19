@@ -19,29 +19,29 @@ import ( std.io, std.text )
  */
 class html_tree_builder : html_token_sink {
     /* the insertion modes */
-    static const initial : _int64 = 0;
-    static const before_html : _int64 = 1;
-    static const before_head : _int64 = 2;
-    static const in_head : _int64 = 3;
-    static const in_head_noscript : _int64 = 4;
-    static const after_head : _int64 = 5;
-    static const in_body : _int64 = 6;
-    static const text : _int64 = 7;
-    static const in_table : _int64 = 8;
-    static const in_table_text : _int64 = 9;
-    static const in_caption : _int64 = 10;
-    static const in_column_group : _int64 = 11;
-    static const in_table_body : _int64 = 12;
-    static const in_row : _int64 = 13;
-    static const in_cell : _int64 = 14;
-    static const in_select : _int64 = 15;
-    static const in_select_in_table : _int64 = 16;
-    static const in_template : _int64 = 17;
-    static const after_body : _int64 = 18;
-    static const in_frameset : _int64 = 19;
-    static const after_frameset : _int64 = 20;
-    static const after_after_body : _int64 = 21;
-    static const after_after_frameset : _int64 = 22;
+    static const initial : long = 0;
+    static const before_html : long = 1;
+    static const before_head : long = 2;
+    static const in_head : long = 3;
+    static const in_head_noscript : long = 4;
+    static const after_head : long = 5;
+    static const in_body : long = 6;
+    static const text : long = 7;
+    static const in_table : long = 8;
+    static const in_table_text : long = 9;
+    static const in_caption : long = 10;
+    static const in_column_group : long = 11;
+    static const in_table_body : long = 12;
+    static const in_row : long = 13;
+    static const in_cell : long = 14;
+    static const in_select : long = 15;
+    static const in_select_in_table : long = 16;
+    static const in_template : long = 17;
+    static const after_body : long = 18;
+    static const in_frameset : long = 19;
+    static const after_frameset : long = 20;
+    static const after_after_body : long = 21;
+    static const after_after_frameset : long = 22;
 
     /** the document being built */
     document : html_document = new html_document();
@@ -50,10 +50,10 @@ class html_tree_builder : html_token_sink {
     /** the context element of fragment parsing, or null */
     fragment_context : html_element? = null;
     /** parse errors the tree builder itself noticed */
-    error_count : _int64 = 0;
+    error_count : long = 0;
 
-    private mode : _int64 = 0;
-    private original_mode : _int64 = 0;
+    private mode : long = 0;
+    private original_mode : long = 0;
     private head_element : html_element? = null;
     private form_element : html_element? = null;
     private open : html_open_elements = new html_open_elements();
@@ -62,7 +62,7 @@ class html_tree_builder : html_token_sink {
     private current_not_in_html : bool = false;
     /** the adjusted current node is a foreign element and not an integration point */
     private in_foreign_node : bool = false;
-    private template_modes : list<_int64> = new list<_int64>();
+    private template_modes : list<long> = new list<long>();
     private pending_table_chars : list<html_token> = new list<html_token>();
     private has_non_whitespace_pending : bool = false;
     private frameset_ok : bool = true;
@@ -75,8 +75,8 @@ class html_tree_builder : html_token_sink {
     private pending_parent : html_node? = null;
     private pending_before : html_node? = null;
 
-    private static const adoption_outer_loops : _int64 = 8;
-    private static const adoption_inner_loops : _int64 = 3;
+    private static const adoption_outer_loops : long = 8;
+    private static const adoption_inner_loops : long = 3;
 
     /** a builder for `source`, for a whole document (context null) or a fragment inside `context` */
     html_tree_builder(source: string, context: html_element?) {
@@ -166,12 +166,12 @@ class html_tree_builder : html_token_sink {
         update_context_modes();
     }
 
-    private def shorten_to(count: _int64) {
+    private def shorten_to(count: long) {
         open.shorten_to(count);
         update_context_modes();
     }
 
-    private def pop_until_tag_popped(tag: _int64) {
+    private def pop_until_tag_popped(tag: long) {
         open.pop_until_tag_popped(tag);
         update_context_modes();
     }
@@ -181,7 +181,7 @@ class html_tree_builder : html_token_sink {
         update_context_modes();
     }
 
-    private def switch_to_text_parsing(token: html_token, tokenizer_state: _int64) {
+    private def switch_to_text_parsing(token: html_token, tokenizer_state: long) {
         insert_element(token, html_namespace.html);
         tokenizer.state = tokenizer_state;
         original_mode = mode;
@@ -193,7 +193,7 @@ class html_tree_builder : html_token_sink {
         if(context.namespace != html_namespace.html) {
             return;
         }
-        t : _int64 = context.tag;
+        t : long = context.tag;
         if(t == html_tags.title || t == html_tags.textarea) {
             tokenizer.state = html_tokenizer.rcdata;
         } else if(t == html_tags.style || t == html_tags.xmp || t == html_tags.iframe || t == html_tags.noembed || t == html_tags.noframes) {
@@ -257,7 +257,7 @@ class html_tree_builder : html_token_sink {
         return c!!;
     }
 
-    private def create_element(name: string, ns: _int64, attributes: list<html_attribute>) : html_element {
+    private def create_element(name: string, ns: long, attributes: list<html_attribute>) : html_element {
         flush_pending_text();
         return new html_element(name, ns, attributes);
     }
@@ -271,14 +271,14 @@ class html_tree_builder : html_token_sink {
     }
 
     /** a self-closing element: added to the tree, not to the stack */
-    private def append_element(token: html_token, ns: _int64) {
+    private def append_element(token: html_token, ns: long) {
         parent := insertion_parent();
         before := insertion_before();
         element := create_element(token.name, ns, token.attributes);
         attach(element, parent, before);
     }
 
-    private def insert_element(token: html_token, ns: _int64) {
+    private def insert_element(token: html_token, ns: long) {
         parent := insertion_parent();
         before := insertion_before();
         element := create_element(token.name, ns, token.attributes);
@@ -348,7 +348,7 @@ class html_tree_builder : html_token_sink {
         pending_before = null;
         previous : html_node? = null;
         if(before != null) {
-            idx : _int64 = before!!.index();
+            idx : long = before!!.index();
             if(idx > 0) {
                 previous = parent.child_nodes.at(idx - 1);
             }
@@ -396,9 +396,9 @@ class html_tree_builder : html_token_sink {
      * annotation-xml whose encoding is text/html or application/xhtml+xml) when `foreign_ns` is 0 or html, a MathML
      * text one (mi mo mn ms mtext) when `foreign_ns` is 0 or mathml.
      */
-    private static def is_integration_point(element: html_element, foreign_ns: _int64) : bool {
-        t : _int64 = element.tag;
-        ns : _int64 = element.namespace;
+    private static def is_integration_point(element: html_element, foreign_ns: long) : bool {
+        t : long = element.tag;
+        ns : long = element.namespace;
         if(foreign_ns == 0 || foreign_ns == html_namespace.html) {
             if(ns == html_namespace.mathml && t == html_tags.annotation_xml) {
                 encoding := element.attribute("encoding");
@@ -432,12 +432,12 @@ class html_tree_builder : html_token_sink {
         if(in_foreign_node) {
             return true;
         }
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         return (t == html_tags.mglyph || t == html_tags.malignmark) && !is_integration_point(current, html_namespace.html);
     }
 
     private static def causes_exit(token: html_token) : bool {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.font) {
             foreach(a in token.attributes) {
                 if(a.name == "color" || a.name == "size" || a.name == "face") {
@@ -556,11 +556,11 @@ class html_tree_builder : html_token_sink {
     private def reconstruct_active_formatting_elements() {
         after := formatting.entries_after_last_marker();
         // the newest entries whose elements are not open are reopened, oldest first
-        start : _int64 = after.size();
+        start : long = after.size();
         while(start > 0 && !open.contains(after.at(start - 1).element!!)) {
             start--;
         }
-        for(k : _int64 = start; k < after.size(); k++) {
+        for(k : long = start; k < after.size(); k++) {
             entry := after.at(k);
             insert_element(entry.token!!, entry.element!!.namespace);
             formatting.replace_element(entry, open.current()!!);
@@ -589,10 +589,10 @@ class html_tree_builder : html_token_sink {
     /* ------------------------------------------------------------------ */
 
     private def reset_insertion_mode() {
-        selecting := new _int64[] { html_tags.tr, html_tags.tbody, html_tags.thead, html_tags.tfoot, html_tags.caption,
+        selecting := new long[] { html_tags.tr, html_tags.tbody, html_tags.thead, html_tags.tfoot, html_tags.caption,
             html_tags.colgroup, html_tags.table, html_tags.frameset, html_tags.select, html_tags.template, html_tags.td,
             html_tags.th, html_tags.head, html_tags.body, html_tags.html };
-        i : _int64 = open.index_of_topmost_of(selecting);
+        i : long = open.index_of_topmost_of(selecting);
         node : html_element? = null;
         if(i == 0 && fragment_context != null) {
             node = fragment_context;
@@ -600,7 +600,7 @@ class html_tree_builder : html_token_sink {
             node = open.at(i);
         }
         if(node != null && node!!.namespace == html_namespace.html) {
-            t : _int64 = node!!.tag;
+            t : long = node!!.tag;
             if(t == html_tags.tr) { mode = in_row; return; }
             if(t == html_tags.tbody || t == html_tags.thead || t == html_tags.tfoot) { mode = in_table_body; return; }
             if(t == html_tags.caption) { mode = in_caption; return; }
@@ -620,9 +620,9 @@ class html_tree_builder : html_token_sink {
         mode = in_body;
     }
 
-    private def reset_insertion_mode_for_select(select_idx: _int64) {
+    private def reset_insertion_mode_for_select(select_idx: long) {
         if(select_idx > 0) {
-            table_idx : _int64 = open.index_of_topmost(html_tags.table);
+            table_idx : long = open.index_of_topmost(html_tags.table);
             if(table_idx > 0 && table_idx > open.index_of_topmost(html_tags.template)) {
                 mode = in_select_in_table;
                 return;
@@ -636,8 +636,8 @@ class html_tree_builder : html_token_sink {
     /* ------------------------------------------------------------------ */
 
     private def foster_location_parent() : html_node {
-        table_idx : _int64 = open.index_of_topmost(html_tags.table);
-        template_idx : _int64 = open.index_of_topmost(html_tags.template);
+        table_idx : long = open.index_of_topmost(html_tags.table);
+        template_idx : long = open.index_of_topmost(html_tags.template);
         if(template_idx > table_idx) {
             return open.at(template_idx).template_content!!;
         }
@@ -653,8 +653,8 @@ class html_tree_builder : html_token_sink {
     }
 
     private def foster_location_before() : html_node? {
-        table_idx : _int64 = open.index_of_topmost(html_tags.table);
-        template_idx : _int64 = open.index_of_topmost(html_tags.template);
+        table_idx : long = open.index_of_topmost(html_tags.table);
+        template_idx : long = open.index_of_topmost(html_tags.template);
         if(template_idx > table_idx) {
             return null;
         }
@@ -681,7 +681,7 @@ class html_tree_builder : html_token_sink {
         if(stopped) {
             return;
         }
-        k : _int64 = token.kind;
+        k : long = token.kind;
         if(k == html_token.characters) {
             on_characters(token);
         } else if(k == html_token.whitespace) {
@@ -703,7 +703,7 @@ class html_tree_builder : html_token_sink {
 
     /** a token processed again, in a new mode */
     private def process_token(token: html_token) {
-        k : _int64 = token.kind;
+        k : long = token.kind;
         if(k == html_token.characters) {
             on_characters(token);
         } else if(k == html_token.whitespace) {
@@ -730,7 +730,7 @@ class html_tree_builder : html_token_sink {
             frameset_ok = false;
             return;
         }
-        m : _int64 = mode;
+        m : long = mode;
         if(m == initial) { token_in_initial_mode(token); }
         else if(m == before_html) { token_before_html(token); }
         else if(m == before_head) { token_before_head(token); }
@@ -750,14 +750,14 @@ class html_tree_builder : html_token_sink {
         skip_next_newline = false;
         if(in_foreign_node) {
             out := new char_buffer(token.data.size() * 3);
-            for(k : _int64 = 0; k < token.data.size(); k++) {
+            for(k : long = 0; k < token.data.size(); k++) {
                 out.append("�");
             }
             token.data = out.build();
             insert_characters(token);
             return;
         }
-        m : _int64 = mode;
+        m : long = mode;
         if(m == initial) { token_in_initial_mode(token); }
         else if(m == before_html) { token_before_html(token); }
         else if(m == before_head) { token_before_head(token); }
@@ -785,7 +785,7 @@ class html_tree_builder : html_token_sink {
             insert_characters(token);
             return;
         }
-        m : _int64 = mode;
+        m : long = mode;
         if(m == in_head || m == in_head_noscript || m == after_head || m == text || m == in_column_group
                 || m == in_select || m == in_select_in_table || m == in_frameset || m == after_frameset) {
             insert_characters(token);
@@ -806,7 +806,7 @@ class html_tree_builder : html_token_sink {
             append_comment(token);
             return;
         }
-        m : _int64 = mode;
+        m : long = mode;
         if(m == in_table_text) {
             token_in_table_text(token);
         } else if(m == after_body) {
@@ -848,7 +848,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def start_tag_outside_foreign_content(token: html_token) {
-        m : _int64 = mode;
+        m : long = mode;
         if(m == in_body) { start_tag_in_body(token); }
         else if(m == initial) { token_in_initial_mode(token); }
         else if(m == before_html) { start_tag_before_html(token); }
@@ -884,7 +884,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_outside_foreign_content(token: html_token) {
-        m : _int64 = mode;
+        m : long = mode;
         if(m == in_body) { end_tag_in_body(token); }
         else if(m == initial) { token_in_initial_mode(token); }
         else if(m == before_html) { end_tag_before_html(token); }
@@ -911,7 +911,7 @@ class html_tree_builder : html_token_sink {
 
     private def on_eof(token: html_token) {
         flush_pending_text();
-        m : _int64 = mode;
+        m : long = mode;
         if(m == initial) { token_in_initial_mode(token); }
         else if(m == before_html) { token_before_html(token); }
         else if(m == before_head) { token_before_head(token); }
@@ -946,9 +946,9 @@ class html_tree_builder : html_token_sink {
         return null;
     }
 
-    private def aa_obtain_furthest_block(entry: html_formatting_entry) : _int64 {
-        formatting_idx : _int64 = open.index_of(entry.element!!);
-        for(idx : _int64 = formatting_idx + 1; idx < open.size(); idx++) {
+    private def aa_obtain_furthest_block(entry: html_formatting_entry) : long {
+        formatting_idx : long = open.index_of(entry.element!!);
+        for(idx : long = formatting_idx + 1; idx < open.size(); idx++) {
             e := open.at(idx);
             if(html_tags.is_special(e.tag, e.namespace)) {
                 return idx;
@@ -959,14 +959,14 @@ class html_tree_builder : html_token_sink {
         return 0 - 1;
     }
 
-    private def aa_inner_loop(furthest_block_idx: _int64, formatting_element: html_element) : html_element {
+    private def aa_inner_loop(furthest_block_idx: long, formatting_element: html_element) : html_element {
         furthest_block := open.at(furthest_block_idx);
         last_element := furthest_block;
-        idx : _int64 = furthest_block_idx - 1;
-        i : _int64 = 0;
+        idx : long = furthest_block_idx - 1;
+        i : long = 0;
         while((open.at(idx) as object) != (formatting_element as object)) {
             element := open.at(idx);
-            next_idx : _int64 = idx - 1;
+            next_idx : long = idx - 1;
             entry := formatting.entry_of(element);
             overflow : bool = entry != null && i >= adoption_inner_loops;
             if(entry == null || overflow) {
@@ -1017,26 +1017,26 @@ class html_tree_builder : html_token_sink {
         furthest_block.append(fresh);
         formatting.insert_after_bookmark(fresh, token);
         formatting.remove_entry(entry);
-        formatting_idx : _int64 = open.index_of(entry.element!!);
-        furthest_block_idx : _int64 = open.index_of(furthest_block);
+        formatting_idx : long = open.index_of(entry.element!!);
+        furthest_block_idx : long = open.index_of(furthest_block);
         open.replace_formatting_element(formatting_idx, furthest_block_idx, fresh);
         update_context_modes();
     }
 
     private def call_adoption_agency(token: html_token) {
         current := open.current();
-        tag : _int64 = html_tags.id_of(token.name);
+        tag : long = html_tags.id_of(token.name);
         if(current != null && current!!.tag == tag && current!!.namespace == html_namespace.html
                 && formatting.entry_of(current!!) == null) {
             pop();
             return;
         }
-        for(i : _int64 = 0; i < adoption_outer_loops; i++) {
+        for(i : long = 0; i < adoption_outer_loops; i++) {
             entry := aa_obtain_formatting_element_entry(token);
             if(entry == null) {
                 break;
             }
-            furthest_block_idx : _int64 = aa_obtain_furthest_block(entry!!);
+            furthest_block_idx : long = aa_obtain_furthest_block(entry!!);
             if(furthest_block_idx < 0) {
                 break;
             }
@@ -1096,7 +1096,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_before_html(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.html || t == html_tags.head || t == html_tags.body || t == html_tags.br) {
             token_before_html(token);
         } else {
@@ -1112,7 +1112,7 @@ class html_tree_builder : html_token_sink {
 
     // The "before head" insertion mode
     private def start_tag_before_head(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.html) {
             start_tag_in_body(token);
         } else if(t == html_tags.head) {
@@ -1125,7 +1125,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_before_head(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.head || t == html_tags.body || t == html_tags.html || t == html_tags.br) {
             token_before_head(token);
         } else {
@@ -1142,7 +1142,7 @@ class html_tree_builder : html_token_sink {
 
     // The "in head" insertion mode
     private def start_tag_in_head(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.html) {
             start_tag_in_body(token);
         } else if(t == html_tags.base_ || t == html_tags.basefont || t == html_tags.bgsound || t == html_tags.link || t == html_tags.meta) {
@@ -1172,7 +1172,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_in_head(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.head) {
             pop();
             mode = after_head;
@@ -1210,7 +1210,7 @@ class html_tree_builder : html_token_sink {
 
     // The "in head noscript" insertion mode
     private def start_tag_in_head_noscript(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.html) {
             start_tag_in_body(token);
         } else if(t == html_tags.basefont || t == html_tags.bgsound || t == html_tags.head || t == html_tags.link
@@ -1224,7 +1224,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_in_head_noscript(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.noscript) {
             pop();
             mode = in_head;
@@ -1244,7 +1244,7 @@ class html_tree_builder : html_token_sink {
 
     // The "after head" insertion mode
     private def start_tag_after_head(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.html) {
             start_tag_in_body(token);
         } else if(t == html_tags.body) {
@@ -1269,7 +1269,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_after_head(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.body || t == html_tags.html || t == html_tags.br) {
             token_after_head(token);
         } else if(t == html_tags.template) {
@@ -1287,7 +1287,7 @@ class html_tree_builder : html_token_sink {
 
     // The "in body" insertion mode
     private def mode_in_body(token: html_token) {
-        k : _int64 = token.kind;
+        k : long = token.kind;
         if(k == html_token.characters) {
             character_in_body(token);
         } else if(k == html_token.whitespace) {
@@ -1315,7 +1315,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def start_tag_in_body(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         when(t) {
             html_tags.i, html_tags.s, html_tags.b, html_tags.u, html_tags.em, html_tags.tt, html_tags.big, html_tags.code,
             html_tags.font, html_tags.small, html_tags.strike, html_tags.strong -> {
@@ -1559,21 +1559,21 @@ class html_tree_builder : html_token_sink {
         }
     }
 
-    private def list_item_start_tag_in_body(token: html_token, t: _int64) {
+    private def list_item_start_tag_in_body(token: html_token, t: long) {
         frameset_ok = false;
-        idx : _int64 = 0 - 1;
+        idx : long = 0 - 1;
         if(t == html_tags.li) {
             idx = open.index_of_topmost(html_tags.li);
         } else {
-            a : _int64 = open.index_of_topmost(html_tags.dd);
-            b : _int64 = open.index_of_topmost(html_tags.dt);
+            a : long = open.index_of_topmost(html_tags.dd);
+            b : long = open.index_of_topmost(html_tags.dt);
             idx = a;
             if(b > idx) {
                 idx = b;
             }
         }
         if(idx >= 0 && !open.has_list_item_boundary_above(idx)) {
-            element_tag : _int64 = open.at(idx).tag;
+            element_tag : long = open.at(idx).tag;
             open.generate_implied_end_tags_except(element_tag);
             pop_until_tag_popped(element_tag);
         }
@@ -1596,7 +1596,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_in_body(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         when(t) {
             html_tags.a, html_tags.b, html_tags.i, html_tags.s, html_tags.u, html_tags.em, html_tags.tt, html_tags.big,
             html_tags.code, html_tags.font, html_tags.nobr, html_tags.small, html_tags.strike, html_tags.strong -> {
@@ -1691,8 +1691,8 @@ class html_tree_builder : html_token_sink {
     }
 
     private def generic_end_tag_in_body(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
-        i : _int64 = 0;
+        t : long = html_tags.id_of(token.name);
+        i : long = 0;
         if(t == html_tags.unknown) {
             i = open.index_of_topmost_by_name(html_namespace.html, token.name);
         } else {
@@ -1747,7 +1747,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def start_tag_in_table(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.td || t == html_tags.th || t == html_tags.tr) {
             open.clear_back_to_table_context();
             update_context_modes();
@@ -1803,7 +1803,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_in_table(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.table) {
             if(open.has_in_table_scope(html_tags.table)) {
                 pop_until_tag_popped(html_tags.table);
@@ -1851,13 +1851,13 @@ class html_tree_builder : html_token_sink {
     }
 
     // The "in caption" insertion mode
-    private static def is_table_void(t: _int64) : bool {
+    private static def is_table_void(t: long) : bool {
         return t == html_tags.caption || t == html_tags.col || t == html_tags.colgroup || t == html_tags.tbody
             || t == html_tags.td || t == html_tags.tfoot || t == html_tags.th || t == html_tags.thead || t == html_tags.tr;
     }
 
     private def start_tag_in_caption(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(is_table_void(t)) {
             if(open.has_in_table_scope(html_tags.caption)) {
                 open.generate_implied_end_tags();
@@ -1872,7 +1872,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_in_caption(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.caption || t == html_tags.table) {
             if(open.has_in_table_scope(html_tags.caption)) {
                 open.generate_implied_end_tags();
@@ -1894,7 +1894,7 @@ class html_tree_builder : html_token_sink {
 
     // The "in column group" insertion mode
     private def start_tag_in_column_group(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.html) {
             start_tag_in_body(token);
         } else if(t == html_tags.col) {
@@ -1908,7 +1908,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_in_column_group(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.colgroup) {
             if(open.current_tag() == html_tags.colgroup) {
                 pop();
@@ -1933,7 +1933,7 @@ class html_tree_builder : html_token_sink {
 
     // The "in table body" insertion mode
     private def start_tag_in_table_body(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.tr) {
             open.clear_back_to_table_body_context();
             update_context_modes();
@@ -1959,7 +1959,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_in_table_body(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.tbody || t == html_tags.tfoot || t == html_tags.thead) {
             if(open.has_in_table_scope(t)) {
                 open.clear_back_to_table_body_context();
@@ -1983,7 +1983,7 @@ class html_tree_builder : html_token_sink {
 
     // The "in row" insertion mode
     private def start_tag_in_row(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.th || t == html_tags.td) {
             open.clear_back_to_table_row_context();
             update_context_modes();
@@ -2004,7 +2004,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_in_row(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.tr) {
             if(open.has_in_table_scope(html_tags.tr)) {
                 open.clear_back_to_table_row_context();
@@ -2035,7 +2035,7 @@ class html_tree_builder : html_token_sink {
 
     // The "in cell" insertion mode
     private def start_tag_in_cell(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(is_table_void(t)) {
             if(open.has_in_table_scope(html_tags.td) || open.has_in_table_scope(html_tags.th)) {
                 close_table_cell();
@@ -2047,7 +2047,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_in_cell(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.td || t == html_tags.th) {
             if(open.has_in_table_scope(t)) {
                 open.generate_implied_end_tags();
@@ -2069,7 +2069,7 @@ class html_tree_builder : html_token_sink {
 
     // The "in select" insertion mode
     private def start_tag_in_select(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.html) {
             start_tag_in_body(token);
         } else if(t == html_tags.option) {
@@ -2108,7 +2108,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_in_select(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.optgroup) {
             if(open.size() > 1 && open.current_tag() == html_tags.option && open.at(open.size() - 2).tag == html_tags.optgroup) {
                 pop();
@@ -2131,13 +2131,13 @@ class html_tree_builder : html_token_sink {
     }
 
     // The "in select in table" insertion mode
-    private static def is_table_part(t: _int64) : bool {
+    private static def is_table_part(t: long) : bool {
         return t == html_tags.caption || t == html_tags.table || t == html_tags.tbody || t == html_tags.tfoot
             || t == html_tags.thead || t == html_tags.tr || t == html_tags.td || t == html_tags.th;
     }
 
     private def start_tag_in_select_in_table(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(is_table_part(t)) {
             pop_until_tag_popped(html_tags.select);
             reset_insertion_mode();
@@ -2148,7 +2148,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_in_select_in_table(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(is_table_part(t)) {
             if(open.has_in_table_scope(t)) {
                 pop_until_tag_popped(html_tags.select);
@@ -2161,12 +2161,12 @@ class html_tree_builder : html_token_sink {
     }
 
     // The "in template" insertion mode
-    private def set_current_template_mode(new_mode: _int64) {
+    private def set_current_template_mode(new_mode: long) {
         template_modes.put(template_modes.size() - 1, new_mode);
     }
 
     private def start_tag_in_template(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.base_ || t == html_tags.basefont || t == html_tags.bgsound || t == html_tags.link
                 || t == html_tags.meta || t == html_tags.noframes || t == html_tags.script || t == html_tags.style
                 || t == html_tags.template || t == html_tags.title) {
@@ -2242,7 +2242,7 @@ class html_tree_builder : html_token_sink {
 
     // The "in frameset" insertion mode
     private def start_tag_in_frameset(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.html) {
             start_tag_in_body(token);
         } else if(t == html_tags.frameset) {
@@ -2266,7 +2266,7 @@ class html_tree_builder : html_token_sink {
 
     // The "after frameset" insertion mode
     private def start_tag_after_frameset(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.html) {
             start_tag_in_body(token);
         } else if(t == html_tags.noframes) {
@@ -2296,7 +2296,7 @@ class html_tree_builder : html_token_sink {
 
     // The "after after frameset" insertion mode
     private def start_tag_after_after_frameset(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.html) {
             start_tag_in_body(token);
         } else if(t == html_tags.noframes) {
@@ -2321,7 +2321,7 @@ class html_tree_builder : html_token_sink {
             start_tag_outside_foreign_content(token);
         } else {
             current := adjusted_current()!!;
-            current_ns : _int64 = current.namespace;
+            current_ns : long = current.namespace;
             if(current_ns == html_namespace.mathml) {
                 adjust_mathml_attributes(token);
             } else if(current_ns == html_namespace.svg) {
@@ -2339,7 +2339,7 @@ class html_tree_builder : html_token_sink {
     }
 
     private def end_tag_in_foreign_content(token: html_token) {
-        t : _int64 = html_tags.id_of(token.name);
+        t : long = html_tags.id_of(token.name);
         if(t == html_tags.p || t == html_tags.br) {
             pop_until_html_or_integration_point();
             end_tag_outside_foreign_content(token);
@@ -2349,14 +2349,14 @@ class html_tree_builder : html_token_sink {
             return;
         }
         name := token.name;
-        i : _int64 = open.index_of_topmost_by_name(html_namespace.svg, name);
-        m : _int64 = open.index_of_topmost_by_name(html_namespace.mathml, name);
+        i : long = open.index_of_topmost_by_name(html_namespace.svg, name);
+        m : long = open.index_of_topmost_by_name(html_namespace.mathml, name);
         if(m > i) {
             i = m;
         }
         adjusted := svg_tag_name_of(name);
         if(adjusted != null) {
-            a : _int64 = open.index_of_topmost_by_name(html_namespace.svg, adjusted!!);
+            a : long = open.index_of_topmost_by_name(html_namespace.svg, adjusted!!);
             if(a > i) {
                 i = a;
             }

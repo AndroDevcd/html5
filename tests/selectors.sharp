@@ -25,12 +25,12 @@ class qwery_page {
 }
 
 /** how many elements `selector` finds in the fixture page */
-def found(selector: string) : _int64 {
+def found(selector: string) : long {
     return qwery_page.doc().select(selector).size();
 }
 
 /** how many elements `selector` finds below the first element `context` finds */
-def found_in(selector: string, context: string) : _int64 {
+def found_in(selector: string, context: string) : long {
     root := qwery_page.doc().first(context)!!;
     return root.select(selector).size();
 }

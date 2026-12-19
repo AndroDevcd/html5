@@ -84,7 +84,7 @@ class html_selector {
     }
 
     /** how many elements below `root` match */
-    def count(root: html_node) : _int64 {
+    def count(root: html_node) : long {
         return select(root).size();
     }
 
@@ -99,7 +99,7 @@ class html_selector {
         }
         if(wants_siblings && root.parent_node != null) {
             kids := root.parent_node!!.child_nodes;
-            for(k : _int64 = root.index() + 1; k < kids.size(); k++) {
+            for(k : long = root.index() + 1; k < kids.size(); k++) {
                 if(kids.at(k) is html_element) {
                     result.add(kids.at(k) as html_element);
                 }
@@ -120,12 +120,12 @@ class css_complex {
     /** the compounds, left to right */
     compounds : list<css_compound> = new list<css_compound>();
     /** combinator i stands between compound i and compound i + 1 */
-    combinators : list<_int64> = new list<_int64>();
+    combinators : list<long> = new list<long>();
 
-    static const descendant : _int64 = 1;
-    static const child : _int64 = 2;
-    static const adjacent : _int64 = 3;
-    static const sibling : _int64 = 4;
+    static const descendant : long = 1;
+    static const child : long = 2;
+    static const adjacent : long = 3;
+    static const sibling : long = 4;
 
     def matches(element: html_element, scope: html_node?) : bool {
         return matches_from(element, compounds.size() - 1, scope);
@@ -138,14 +138,14 @@ class css_complex {
     }
 
     /** does `element` match compound `idx` and everything to its left */
-    private def matches_from(element: html_element, idx: _int64, scope: html_node?) : bool {
+    private def matches_from(element: html_element, idx: long, scope: html_node?) : bool {
         if(!compounds.at(idx).matches(element, scope)) {
             return false;
         }
         if(idx == 0) {
             return true;
         }
-        c : _int64 = combinators.at(idx - 1);
+        c : long = combinators.at(idx - 1);
         if(c == child) {
             p := element.parent_node;
             if(p == null) {
@@ -176,7 +176,7 @@ class css_complex {
             return false;
         }
         kids := p!!.child_nodes;
-        for(k : _int64 = element.index() - 1; k >= 0; k--) {
+        for(k : long = element.index() - 1; k >= 0; k--) {
             if(kids.at(k) is html_element && matches_from(kids.at(k) as html_element, idx - 1, scope)) {
                 return true;
             }
@@ -185,7 +185,7 @@ class css_complex {
     }
 
     /** a parent or ancestor: an element goes through matches_from, the scope node matches a scope compound */
-    private def matches_node(node: html_node, idx: _int64, scope: html_node?) : bool {
+    private def matches_node(node: html_node, idx: long, scope: html_node?) : bool {
         if(node is html_element) {
             return matches_from(node as html_element, idx, scope);
         }
@@ -219,49 +219,49 @@ class css_compound {
 
 /** one simple selector: an attribute test or a pseudo-class */
 class css_simple {
-    static const attribute_exists : _int64 = 1;
-    static const attribute_equals : _int64 = 2;
-    static const attribute_word : _int64 = 3;
-    static const attribute_hyphen : _int64 = 4;
-    static const attribute_starts : _int64 = 5;
-    static const attribute_ends : _int64 = 6;
-    static const attribute_contains : _int64 = 7;
-    static const attribute_not : _int64 = 8;
-    static const first_child : _int64 = 10;
-    static const last_child : _int64 = 11;
-    static const only_child : _int64 = 12;
-    static const first_of_type : _int64 = 13;
-    static const last_of_type : _int64 = 14;
-    static const only_of_type : _int64 = 15;
-    static const nth_child : _int64 = 16;
-    static const nth_last_child : _int64 = 17;
-    static const nth_of_type : _int64 = 18;
-    static const nth_last_of_type : _int64 = 19;
-    static const none_of : _int64 = 20;
-    static const any_of : _int64 = 21;
-    static const empty : _int64 = 22;
-    static const root : _int64 = 23;
+    static const attribute_exists : long = 1;
+    static const attribute_equals : long = 2;
+    static const attribute_word : long = 3;
+    static const attribute_hyphen : long = 4;
+    static const attribute_starts : long = 5;
+    static const attribute_ends : long = 6;
+    static const attribute_contains : long = 7;
+    static const attribute_not : long = 8;
+    static const first_child : long = 10;
+    static const last_child : long = 11;
+    static const only_child : long = 12;
+    static const first_of_type : long = 13;
+    static const last_of_type : long = 14;
+    static const only_of_type : long = 15;
+    static const nth_child : long = 16;
+    static const nth_last_child : long = 17;
+    static const nth_of_type : long = 18;
+    static const nth_last_of_type : long = 19;
+    static const none_of : long = 20;
+    static const any_of : long = 21;
+    static const empty : long = 22;
+    static const root : long = 23;
     /** a selector that can never match ([a~=""], [a^=""] ...) */
-    static const never : _int64 = 24;
+    static const never : long = 24;
 
-    kind : _int64;
+    kind : long;
     /** the attribute name */
     name : string = "";
     /** the attribute value to compare with (lower case when ignore_case) */
     value : string = "";
     ignore_case : bool = false;
     /** an+b */
-    a : _int64 = 0;
-    b : _int64 = 0;
+    a : long = 0;
+    b : long = 0;
     /** the selector list of :not / :is */
     inner : list<css_complex> = new list<css_complex>();
 
-    css_simple(kind: _int64) {
+    css_simple(kind: long) {
         self->kind = kind;
     }
 
     def matches(element: html_element, scope: html_node?) : bool {
-        k : _int64 = kind;
+        k : long = kind;
         if(k >= attribute_exists && k <= attribute_not) {
             return matches_attribute(element);
         }
@@ -330,9 +330,9 @@ class css_simple {
     }
 
     private static def is_document_whitespace(text: string) : bool {
-        d : _int8[] = text.data!!;
-        for(k : _int64 = 0; k < sizeof(d); k++) {
-            c : _int64 = d[k];
+        d : char[] = text.data!!;
+        for(k : long = 0; k < sizeof(d); k++) {
+            c : long = d[k];
             if(c != ' ' && c != 9 && c != 10 && c != 13) {
                 return false;
             }
@@ -341,15 +341,15 @@ class css_simple {
     }
 
     /** the 1-based position of `element` among its element siblings (from the end when `from_end`) */
-    private static def position(element: html_element, from_end: bool) : _int64 {
+    private static def position(element: html_element, from_end: bool) : long {
         p := element.parent_node;
         if(p == null) {
             return 1;
         }
         kids := p!!.child_nodes;
-        n : _int64 = 0;
+        n : long = 0;
         if(from_end) {
-            for(k : _int64 = kids.size() - 1; k >= 0; k--) {
+            for(k : long = kids.size() - 1; k >= 0; k--) {
                 if(kids.at(k) is html_element) {
                     n++;
                     if((kids.at(k) as object) == (element as object)) {
@@ -358,7 +358,7 @@ class css_simple {
                 }
             }
         } else {
-            for(k : _int64 = 0; k < kids.size(); k++) {
+            for(k : long = 0; k < kids.size(); k++) {
                 if(kids.at(k) is html_element) {
                     n++;
                     if((kids.at(k) as object) == (element as object)) {
@@ -371,15 +371,15 @@ class css_simple {
     }
 
     /** the same among the siblings with the same name */
-    private static def position_of_type(element: html_element, from_end: bool) : _int64 {
+    private static def position_of_type(element: html_element, from_end: bool) : long {
         p := element.parent_node;
         if(p == null) {
             return 1;
         }
         kids := p!!.child_nodes;
-        n : _int64 = 0;
+        n : long = 0;
         if(from_end) {
-            for(k : _int64 = kids.size() - 1; k >= 0; k--) {
+            for(k : long = kids.size() - 1; k >= 0; k--) {
                 if(kids.at(k) is html_element && (kids.at(k) as html_element).tag_name == element.tag_name) {
                     n++;
                     if((kids.at(k) as object) == (element as object)) {
@@ -388,7 +388,7 @@ class css_simple {
                 }
             }
         } else {
-            for(k : _int64 = 0; k < kids.size(); k++) {
+            for(k : long = 0; k < kids.size(); k++) {
                 if(kids.at(k) is html_element && (kids.at(k) as html_element).tag_name == element.tag_name) {
                     n++;
                     if((kids.at(k) as object) == (element as object)) {
@@ -401,11 +401,11 @@ class css_simple {
     }
 
     /** true when `index` is an + b for some n >= 0 */
-    private def nth_matches(index: _int64) : bool {
+    private def nth_matches(index: long) : bool {
         if(a == 0) {
             return index == b;
         }
-        diff : _int64 = index - b;
+        diff : long = index - b;
         if(a > 0) {
             return diff >= 0 && diff % a == 0;
         }
@@ -452,14 +452,14 @@ class css_simple {
             return actual.size() > value.size() && actual.starts_with(value) && actual.data[value.size()] == '-';
         }
         // a word among the white-space separated ones
-        d : _int8[] = actual.data!!;
-        n : _int64 = sizeof(d);
-        start : _int64 = 0;
+        d : char[] = actual.data!!;
+        n : long = sizeof(d);
+        start : long = 0;
         while(start < n) {
             while(start < n && is_css_space(d[start])) {
                 start++;
             }
-            end : _int64 = start;
+            end : long = start;
             while(end < n && !is_css_space(d[end])) {
                 end++;
             }
@@ -478,7 +478,7 @@ class css_simple {
         return actual == wanted;
     }
 
-    private static def is_css_space(c: _int64) : bool {
+    private static def is_css_space(c: long) : bool {
         return c == ' ' || c == 9 || c == 10 || c == 12 || c == 13;
     }
 }
@@ -488,9 +488,9 @@ class css_simple {
  * understands).
  */
 class css_selector_parser {
-    private s : _int8[];
-    private n : _int64;
-    private pos : _int64 = 0;
+    private s : char[];
+    private n : long;
+    private pos : long = 0;
 
     css_selector_parser(text: string) {
         s = text.data!!;
@@ -501,21 +501,21 @@ class css_selector_parser {
         throw new html_selector_exception("selector: " + what + " at position " + pos + " in `" + new string(s, 0, n) + "`");
     }
 
-    private def peek() : _int64 {
+    private def peek() : long {
         if(pos >= n) {
             return 0 - 1;
         }
         return s[pos] & 255;
     }
 
-    private def peek_at(offset: _int64) : _int64 {
+    private def peek_at(offset: long) : long {
         if(pos + offset >= n) {
             return 0 - 1;
         }
         return s[pos + offset] & 255;
     }
 
-    private static def is_space(c: _int64) : bool {
+    private static def is_space(c: long) : bool {
         return c == ' ' || c == 9 || c == 10 || c == 12 || c == 13;
     }
 
@@ -524,7 +524,7 @@ class css_selector_parser {
             pos++;
         }
         if(pos + 1 < n && s[pos] == '/' && s[pos + 1] == '*') {
-            end : _int64 = pos + 2;
+            end : long = pos + 2;
             while(end + 1 < n && !(s[end] == '*' && s[end + 1] == '/')) {
                 end++;
             }
@@ -536,11 +536,11 @@ class css_selector_parser {
         }
     }
 
-    private static def is_name_char(c: _int64) : bool {
+    private static def is_name_char(c: long) : bool {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c >= 0x80;
     }
 
-    private static def is_hex(c: _int64) : bool {
+    private static def is_hex(c: long) : bool {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
     }
 
@@ -548,7 +548,7 @@ class css_selector_parser {
     private def read_name() : string {
         out := new char_buffer(32);
         while(pos < n) {
-            c : _int64 = s[pos] & 255;
+            c : long = s[pos] & 255;
             if(c == '\\') {
                 read_escape(out);
             } else if(is_name_char(c)) {
@@ -569,11 +569,11 @@ class css_selector_parser {
             return;
         }
         if(is_hex(s[pos] & 255)) {
-            code : _int64 = 0;
-            digits : _int64 = 0;
+            code : long = 0;
+            digits : long = 0;
             while(pos < n && digits < 6 && is_hex(s[pos] & 255)) {
-                c : _int64 = s[pos] & 255;
-                v : _int64 = 0;
+                c : long = s[pos] & 255;
+                v : long = 0;
                 if(c >= '0' && c <= '9') { v = c - '0'; }
                 else if(c >= 'a' && c <= 'f') { v = c - 'a' + 10; }
                 else { v = c - 'A' + 10; }
@@ -622,9 +622,9 @@ class css_selector_parser {
     private def parse_complex(inside: bool) : css_complex {
         complex := new css_complex();
         skip_space();
-        combinator : _int64 = 0;
+        combinator : long = 0;
         // a leading combinator is relative to the scope
-        c0 : _int64 = peek();
+        c0 : long = peek();
         if(c0 == '>' || c0 == '+' || c0 == '~') {
             scope := new css_compound();
             scope.is_scope = true;
@@ -632,7 +632,7 @@ class css_selector_parser {
         }
         while(true) {
             skip_space();
-            c : _int64 = peek();
+            c : long = peek();
             if(c == '>' || c == '+' || c == '~') {
                 if(complex.compounds.size() == 0) {
                     fail("a selector cannot start here");
@@ -661,7 +661,7 @@ class css_selector_parser {
             // white space before the next compound is the descendant combinator
             if(pos < n && is_space(s[pos])) {
                 skip_space();
-                next : _int64 = peek();
+                next : long = peek();
                 if(next >= 0 && next != ',' && next != ')' && next != '>' && next != '+' && next != '~') {
                     combinator = css_complex.descendant;
                 }
@@ -678,8 +678,8 @@ class css_selector_parser {
 
     private def parse_compound(inside: bool) : css_compound {
         compound := new css_compound();
-        start : _int64 = pos;
-        c : _int64 = peek();
+        start : long = pos;
+        c : long = peek();
         if(c == '*') {
             pos++;
         } else if(c != '.' && c != '#' && c != '[' && c != ':') {
@@ -737,8 +737,8 @@ class css_selector_parser {
             name = name + ":" + read_name();
         }
         skip_space();
-        kind : _int64 = css_simple.attribute_exists;
-        c : _int64 = peek();
+        kind : long = css_simple.attribute_exists;
+        c : long = peek();
         if(c == '=') {
             kind = css_simple.attribute_equals;
             pos++;
@@ -759,7 +759,7 @@ class css_selector_parser {
         if(kind != css_simple.attribute_exists) {
             skip_space();
             value := new char_buffer(32);
-            q : _int64 = peek();
+            q : long = peek();
             if(q == '"' || q == '\'') {
                 pos++;
                 while(pos < n && (s[pos] & 255) != q) {
@@ -786,7 +786,7 @@ class css_selector_parser {
             }
             simple.value = value.build();
             skip_space();
-            flag : _int64 = peek();
+            flag : long = peek();
             if((flag == 'i' || flag == 'I') && (peek_at(1) == ']' || is_space(peek_at(1)))) {
                 simple.ignore_case = true;
                 pos++;
@@ -815,8 +815,8 @@ class css_selector_parser {
     }
 
     private static def has_space(text: string) : bool {
-        d : _int8[] = text.data!!;
-        for(k : _int64 = 0; k < sizeof(d); k++) {
+        d : char[] = text.data!!;
+        for(k : long = 0; k < sizeof(d); k++) {
             if(is_space(d[k])) {
                 return true;
             }
@@ -870,7 +870,7 @@ class css_selector_parser {
                 fail(":" + name + " needs an argument in parentheses");
             }
             argument := read_argument();
-            kind : _int64 = css_simple.nth_child;
+            kind : long = css_simple.nth_child;
             if(name == "nth-last-child") { kind = css_simple.nth_last_child; }
             else if(name == "nth-of-type") { kind = css_simple.nth_of_type; }
             else if(name == "nth-last-of-type") { kind = css_simple.nth_last_of_type; }
@@ -896,10 +896,10 @@ class css_selector_parser {
     /** the text between the parentheses at `pos` (nested ones balanced), trimmed */
     private def read_argument() : string {
         pos++;
-        start : _int64 = pos;
-        depth : _int64 = 1;
+        start : long = pos;
+        depth : long = 1;
         while(pos < n) {
-            c : _int64 = s[pos];
+            c : long = s[pos];
             if(c == '\\') {
                 pos += 2;
                 continue;
@@ -933,18 +933,18 @@ class css_selector_parser {
             simple.b = 0;
             return;
         }
-        d : _int8[] = lower.data!!;
-        m : _int64 = sizeof(d);
-        i : _int64 = 0;
-        sign : _int64 = 1;
+        d : char[] = lower.data!!;
+        m : long = sizeof(d);
+        i : long = 0;
+        sign : long = 1;
         if(i < m && (d[i] == '+' || d[i] == '-')) {
             if(d[i] == '-') {
                 sign = 0 - 1;
             }
             i++;
         }
-        digits : _int64 = 0;
-        value : _int64 = 0;
+        digits : long = 0;
+        value : long = 0;
         while(i < m && d[i] >= '0' && d[i] <= '9') {
             value = value * 10 + (d[i] - '0');
             i++;
@@ -961,7 +961,7 @@ class css_selector_parser {
                 i++;
             }
             if(i < m) {
-                b_sign : _int64 = 1;
+                b_sign : long = 1;
                 if(d[i] == '+') {
                     i++;
                 } else if(d[i] == '-') {
@@ -973,8 +973,8 @@ class css_selector_parser {
                 while(i < m && is_space(d[i])) {
                     i++;
                 }
-                b_digits : _int64 = 0;
-                b_value : _int64 = 0;
+                b_digits : long = 0;
+                b_value : long = 0;
                 while(i < m && d[i] >= '0' && d[i] <= '9') {
                     b_value = b_value * 10 + (d[i] - '0');
                     i++;

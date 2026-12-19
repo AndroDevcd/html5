@@ -21,7 +21,7 @@ hone install github.com/androdevcd/html5
 import ( html5 )
 ```
 
-Needs Sharp 0.7.6 or newer.
+Needs Sharp 0.8.0 or newer.
 
 ## Use
 

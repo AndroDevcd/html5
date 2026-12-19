@@ -11,155 +11,155 @@ import ( std.io )
  *     html_tags.is_special(html_tags.div, html_namespace.html)      true
  */
 class html_tags {
-    static const unknown : _int64 = 0;
-    static const a : _int64 = 1;
-    static const address : _int64 = 2;
-    static const annotation_xml : _int64 = 3;
-    static const applet : _int64 = 4;
-    static const area : _int64 = 5;
-    static const article : _int64 = 6;
-    static const aside : _int64 = 7;
-    static const b : _int64 = 8;
-    static const base_ : _int64 = 9;
-    static const basefont : _int64 = 10;
-    static const bgsound : _int64 = 11;
-    static const big : _int64 = 12;
-    static const blockquote : _int64 = 13;
-    static const body : _int64 = 14;
-    static const br : _int64 = 15;
-    static const button : _int64 = 16;
-    static const caption : _int64 = 17;
-    static const center : _int64 = 18;
-    static const code : _int64 = 19;
-    static const col : _int64 = 20;
-    static const colgroup : _int64 = 21;
-    static const dd : _int64 = 22;
-    static const desc : _int64 = 23;
-    static const details : _int64 = 24;
-    static const dialog : _int64 = 25;
-    static const dir : _int64 = 26;
-    static const div : _int64 = 27;
-    static const dl : _int64 = 28;
-    static const dt : _int64 = 29;
-    static const em : _int64 = 30;
-    static const embed : _int64 = 31;
-    static const fieldset : _int64 = 32;
-    static const figcaption : _int64 = 33;
-    static const figure : _int64 = 34;
-    static const font : _int64 = 35;
-    static const footer : _int64 = 36;
-    static const foreign_object : _int64 = 37;
-    static const form : _int64 = 38;
-    static const frame : _int64 = 39;
-    static const frameset : _int64 = 40;
-    static const h1 : _int64 = 41;
-    static const h2 : _int64 = 42;
-    static const h3 : _int64 = 43;
-    static const h4 : _int64 = 44;
-    static const h5 : _int64 = 45;
-    static const h6 : _int64 = 46;
-    static const head : _int64 = 47;
-    static const header : _int64 = 48;
-    static const hgroup : _int64 = 49;
-    static const hr : _int64 = 50;
-    static const html : _int64 = 51;
-    static const i : _int64 = 52;
-    static const img : _int64 = 53;
-    static const image : _int64 = 54;
-    static const input : _int64 = 55;
-    static const iframe : _int64 = 56;
-    static const keygen : _int64 = 57;
-    static const label : _int64 = 58;
-    static const li : _int64 = 59;
-    static const link : _int64 = 60;
-    static const listing : _int64 = 61;
-    static const main : _int64 = 62;
-    static const malignmark : _int64 = 63;
-    static const marquee : _int64 = 64;
-    static const math : _int64 = 65;
-    static const menu : _int64 = 66;
-    static const meta : _int64 = 67;
-    static const mglyph : _int64 = 68;
-    static const mi : _int64 = 69;
-    static const mo : _int64 = 70;
-    static const mn : _int64 = 71;
-    static const ms : _int64 = 72;
-    static const mtext : _int64 = 73;
-    static const nav : _int64 = 74;
-    static const nobr : _int64 = 75;
-    static const noframes : _int64 = 76;
-    static const noembed : _int64 = 77;
-    static const noscript : _int64 = 78;
-    static const object_ : _int64 = 79;
-    static const ol : _int64 = 80;
-    static const optgroup : _int64 = 81;
-    static const option : _int64 = 82;
-    static const p : _int64 = 83;
-    static const param : _int64 = 84;
-    static const plaintext : _int64 = 85;
-    static const pre : _int64 = 86;
-    static const rb : _int64 = 87;
-    static const rp : _int64 = 88;
-    static const rt : _int64 = 89;
-    static const rtc : _int64 = 90;
-    static const ruby : _int64 = 91;
-    static const s : _int64 = 92;
-    static const script : _int64 = 93;
-    static const search : _int64 = 94;
-    static const section : _int64 = 95;
-    static const select : _int64 = 96;
-    static const source : _int64 = 97;
-    static const small : _int64 = 98;
-    static const span : _int64 = 99;
-    static const strike : _int64 = 100;
-    static const strong : _int64 = 101;
-    static const style : _int64 = 102;
-    static const sub : _int64 = 103;
-    static const summary : _int64 = 104;
-    static const sup : _int64 = 105;
-    static const table : _int64 = 106;
-    static const tbody : _int64 = 107;
-    static const template : _int64 = 108;
-    static const textarea : _int64 = 109;
-    static const tfoot : _int64 = 110;
-    static const td : _int64 = 111;
-    static const th : _int64 = 112;
-    static const thead : _int64 = 113;
-    static const title : _int64 = 114;
-    static const tr : _int64 = 115;
-    static const track : _int64 = 116;
-    static const tt : _int64 = 117;
-    static const u : _int64 = 118;
-    static const ul : _int64 = 119;
-    static const svg : _int64 = 120;
-    static const var : _int64 = 121;
-    static const wbr : _int64 = 122;
-    static const xmp : _int64 = 123;
+    static const unknown : long = 0;
+    static const a : long = 1;
+    static const address : long = 2;
+    static const annotation_xml : long = 3;
+    static const applet : long = 4;
+    static const area : long = 5;
+    static const article : long = 6;
+    static const aside : long = 7;
+    static const b : long = 8;
+    static const base_ : long = 9;
+    static const basefont : long = 10;
+    static const bgsound : long = 11;
+    static const big : long = 12;
+    static const blockquote : long = 13;
+    static const body : long = 14;
+    static const br : long = 15;
+    static const button : long = 16;
+    static const caption : long = 17;
+    static const center : long = 18;
+    static const code : long = 19;
+    static const col : long = 20;
+    static const colgroup : long = 21;
+    static const dd : long = 22;
+    static const desc : long = 23;
+    static const details : long = 24;
+    static const dialog : long = 25;
+    static const dir : long = 26;
+    static const div : long = 27;
+    static const dl : long = 28;
+    static const dt : long = 29;
+    static const em : long = 30;
+    static const embed : long = 31;
+    static const fieldset : long = 32;
+    static const figcaption : long = 33;
+    static const figure : long = 34;
+    static const font : long = 35;
+    static const footer : long = 36;
+    static const foreign_object : long = 37;
+    static const form : long = 38;
+    static const frame : long = 39;
+    static const frameset : long = 40;
+    static const h1 : long = 41;
+    static const h2 : long = 42;
+    static const h3 : long = 43;
+    static const h4 : long = 44;
+    static const h5 : long = 45;
+    static const h6 : long = 46;
+    static const head : long = 47;
+    static const header : long = 48;
+    static const hgroup : long = 49;
+    static const hr : long = 50;
+    static const html : long = 51;
+    static const i : long = 52;
+    static const img : long = 53;
+    static const image : long = 54;
+    static const input : long = 55;
+    static const iframe : long = 56;
+    static const keygen : long = 57;
+    static const label : long = 58;
+    static const li : long = 59;
+    static const link : long = 60;
+    static const listing : long = 61;
+    static const main : long = 62;
+    static const malignmark : long = 63;
+    static const marquee : long = 64;
+    static const math : long = 65;
+    static const menu : long = 66;
+    static const meta : long = 67;
+    static const mglyph : long = 68;
+    static const mi : long = 69;
+    static const mo : long = 70;
+    static const mn : long = 71;
+    static const ms : long = 72;
+    static const mtext : long = 73;
+    static const nav : long = 74;
+    static const nobr : long = 75;
+    static const noframes : long = 76;
+    static const noembed : long = 77;
+    static const noscript : long = 78;
+    static const object_ : long = 79;
+    static const ol : long = 80;
+    static const optgroup : long = 81;
+    static const option : long = 82;
+    static const p : long = 83;
+    static const param : long = 84;
+    static const plaintext : long = 85;
+    static const pre : long = 86;
+    static const rb : long = 87;
+    static const rp : long = 88;
+    static const rt : long = 89;
+    static const rtc : long = 90;
+    static const ruby : long = 91;
+    static const s : long = 92;
+    static const script : long = 93;
+    static const search : long = 94;
+    static const section : long = 95;
+    static const select : long = 96;
+    static const source : long = 97;
+    static const small : long = 98;
+    static const span : long = 99;
+    static const strike : long = 100;
+    static const strong : long = 101;
+    static const style : long = 102;
+    static const sub : long = 103;
+    static const summary : long = 104;
+    static const sup : long = 105;
+    static const table : long = 106;
+    static const tbody : long = 107;
+    static const template : long = 108;
+    static const textarea : long = 109;
+    static const tfoot : long = 110;
+    static const td : long = 111;
+    static const th : long = 112;
+    static const thead : long = 113;
+    static const title : long = 114;
+    static const tr : long = 115;
+    static const track : long = 116;
+    static const tt : long = 117;
+    static const u : long = 118;
+    static const ul : long = 119;
+    static const svg : long = 120;
+    static const var : long = 121;
+    static const wbr : long = 122;
+    static const xmp : long = 123;
     /** one more than the last number */
-    static const count : _int64 = 124;
+    static const count : long = 124;
 
     /* the classes of a tag, as bits of `flags` */
     /** a special element (HTML namespace) */
-    static const special : _int64 = 1;
+    static const special : long = 1;
     /** a special element other than address, div and p: ends the search for a list item to close */
-    static const list_item_boundary : _int64 = 2;
+    static const list_item_boundary : long = 2;
     /** bounds "has an element in scope" */
-    static const scope : _int64 = 4;
+    static const scope : long = 4;
     /** bounds list item scope (scope + ol, ul) */
-    static const list_item_scope : _int64 = 8;
+    static const list_item_scope : long = 8;
     /** bounds button scope (scope + button) */
-    static const button_scope : _int64 = 16;
+    static const button_scope : long = 16;
     /** bounds table scope (table, html) */
-    static const table_scope : _int64 = 32;
+    static const table_scope : long = 32;
     /** a formatting element */
-    static const formatting : _int64 = 64;
+    static const formatting : long = 64;
     /** gets an implied end tag */
-    static const implied_end : _int64 = 128;
+    static const implied_end : long = 128;
     /** gets an implied end tag when generating them "thoroughly" */
-    static const implied_end_thorough : _int64 = 256;
+    static const implied_end_thorough : long = 256;
 
-    private static names : hash_map<string, _int64>? = null;
-    private static flags : _int64[]? = null;
+    private static names : hash_map<string, long>? = null;
+    private static flags : long[]? = null;
     private static name_list : string[]? = null;
 
     private static def make() {
@@ -177,12 +177,12 @@ class html_tags {
             "script", "search", "section", "select", "source", "small", "span", "strike", "strong", "style", "sub",
             "summary", "sup", "table", "tbody", "template", "textarea", "tfoot", "td", "th", "thead", "title", "tr",
             "track", "tt", "u", "ul", "svg", "var", "wbr", "xmp" };
-        map := new hash_map<string, _int64>();
-        for(k : _int64 = 1; k < sizeof(all); k++) {
+        map := new hash_map<string, long>();
+        for(k : long = 1; k < sizeof(all); k++) {
             map.put(all[k], k);
         }
-        f := new _int64[count];
-        specials := new _int64[] { address, applet, area, article, aside, base_, basefont, bgsound, blockquote, body, br,
+        f := new long[count];
+        specials := new long[] { address, applet, area, article, aside, base_, basefont, bgsound, blockquote, body, br,
             button, caption, center, col, colgroup, dd, details, dir, div, dl, dt, embed, fieldset, figcaption, figure,
             footer, form, frame, frameset, h1, h2, h3, h4, h5, h6, head, header, hgroup, hr, html, iframe, img, input,
             li, link, listing, main, marquee, menu, meta, nav, noembed, noframes, noscript, object_, ol, p, param,
@@ -194,7 +194,7 @@ class html_tags {
                 f[t] = f[t] | list_item_boundary;
             }
         }
-        scopes := new _int64[] { applet, caption, html, marquee, object_, table, td, template, th };
+        scopes := new long[] { applet, caption, html, marquee, object_, table, td, template, th };
         foreach(t in scopes) {
             f[t] = f[t] | scope | list_item_scope | button_scope;
         }
@@ -203,15 +203,15 @@ class html_tags {
         f[button] = f[button] | button_scope;
         f[table] = f[table] | table_scope;
         f[html] = f[html] | table_scope;
-        formattings := new _int64[] { a, b, big, code, em, font, i, nobr, s, small, strike, strong, tt, u };
+        formattings := new long[] { a, b, big, code, em, font, i, nobr, s, small, strike, strong, tt, u };
         foreach(t in formattings) {
             f[t] = f[t] | formatting;
         }
-        implied := new _int64[] { dd, dt, li, optgroup, option, p, rb, rp, rt, rtc };
+        implied := new long[] { dd, dt, li, optgroup, option, p, rb, rp, rt, rtc };
         foreach(t in implied) {
             f[t] = f[t] | implied_end | implied_end_thorough;
         }
-        thorough := new _int64[] { caption, colgroup, tbody, td, tfoot, th, thead, tr };
+        thorough := new long[] { caption, colgroup, tbody, td, tfoot, th, thead, tr };
         foreach(t in thorough) {
             f[t] = f[t] | implied_end_thorough;
         }
@@ -221,7 +221,7 @@ class html_tags {
     }
 
     /** the number of a tag name, or `unknown` */
-    static def id_of(name: string) : _int64 {
+    static def id_of(name: string) : long {
         make();
         found := names!!.at(name);
         if(found == null) {
@@ -231,25 +231,25 @@ class html_tags {
     }
 
     /** the name of a tag number ("" for unknown) */
-    static def name_of(tag: _int64) : string {
+    static def name_of(tag: long) : string {
         make();
         return name_list!![tag];
     }
 
     /** the class bits of an HTML tag */
-    static def flags_of(tag: _int64) : _int64 {
+    static def flags_of(tag: long) : long {
         make();
         return flags!![tag];
     }
 
     /** true when `tag` has any of `wanted` bits as an HTML element */
-    static def has(tag: _int64, wanted: _int64) : bool {
+    static def has(tag: long, wanted: long) : bool {
         make();
         return (flags!![tag] & wanted) != 0;
     }
 
     /** true for the standard's "special" elements: in HTML by the table, in MathML mi mo mn ms mtext annotation-xml, in SVG foreignObject desc title */
-    static def is_special(tag: _int64, ns: _int64) : bool {
+    static def is_special(tag: long, ns: long) : bool {
         if(ns == html_namespace.html) {
             return has(tag, special);
         }
@@ -263,7 +263,7 @@ class html_tags {
     }
 
     /** true when an element of this tag and namespace bounds the ordinary scope (the standard's list, with the foreign ones) */
-    static def bounds_scope(tag: _int64, ns: _int64) : bool {
+    static def bounds_scope(tag: long, ns: long) : bool {
         if(ns == html_namespace.html) {
             return has(tag, scope);
         }
@@ -277,24 +277,24 @@ class html_tags {
     }
 
     /** true for h1 .. h6 */
-    static def is_numbered_header(tag: _int64) : bool {
+    static def is_numbered_header(tag: long) : bool {
         return tag >= h1 && tag <= h6;
     }
 
     /** true for the elements whose start tag in body can only be a mistake (caption, col, ...), or in a table foster-parents (table, tbody, tfoot, thead, tr) */
-    static def causes_foster_parenting(tag: _int64) : bool {
+    static def causes_foster_parenting(tag: long) : bool {
         return tag == table || tag == tbody || tag == tfoot || tag == thead || tag == tr;
     }
 
     /** the void elements of HTML: no end tag, no content */
-    static def is_void(tag: _int64) : bool {
+    static def is_void(tag: long) : bool {
         return tag == area || tag == base_ || tag == basefont || tag == bgsound || tag == br || tag == col || tag == embed
             || tag == frame || tag == hr || tag == img || tag == input || tag == keygen || tag == link || tag == meta
             || tag == param || tag == source || tag == track || tag == wbr;
     }
 
     /** elements whose text is written as it is by the serializer (no escaping): style, script, xmp, iframe, noembed, noframes, plaintext */
-    static def has_raw_text(tag: _int64) : bool {
+    static def has_raw_text(tag: long) : bool {
         return tag == style || tag == script || tag == xmp || tag == iframe || tag == noembed || tag == noframes
             || tag == plaintext;
     }

@@ -15,7 +15,7 @@ class tree_files { }
 
 /** one case of a .dat file */
 class dat_case {
-    index : _int64 = 0;
+    index : long = 0;
     data : string = "";
     document : string = "";
     fragment : string? = null;
@@ -30,7 +30,7 @@ def read_dat(text: string) : list<dat_case> {
     sections := new hash_map<string, string_builder>();
     key : string = "";
     started : bool = false;
-    for(i : _int64 = 0; i < lines.size(); i++) {
+    for(i : long = 0; i < lines.size(); i++) {
         line := lines.at(i);
         if(i == lines.size() - 1 && line == "") {
             break;
@@ -74,7 +74,7 @@ def section(sections: hash_map<string, string_builder>, key: string) : string? {
     return value;
 }
 
-def finish_case(sections: hash_map<string, string_builder>, index: _int64) : dat_case {
+def finish_case(sections: hash_map<string, string_builder>, index: long) : dat_case {
     c := new dat_case();
     c.index = index;
     c.data = section(sections, "data") ?: "";
@@ -98,14 +98,14 @@ def dump(node: html_node) : string {
     return text;
 }
 
-def indent(depth: _int64, out: string_builder) {
+def indent(depth: long, out: string_builder) {
     out.append("| ");
-    for(k : _int64 = 0; k < depth; k++) {
+    for(k : long = 0; k < depth; k++) {
         out.append("  ");
     }
 }
 
-def dump_node(node: html_node, depth: _int64, out: string_builder) {
+def dump_node(node: html_node, depth: long, out: string_builder) {
     indent(depth, out);
     if(node is html_element) {
         e := node as html_element;
@@ -173,8 +173,8 @@ def run_tree_file(file_name: string) : string {
     text := fs_utils.read_text(tree_files.files(), file_name);
     cases := read_dat(text);
     failed := new list<string>();
-    total : _int64 = 0;
-    skipped : _int64 = 0;
+    total : long = 0;
+    skipped : long = 0;
     foreach(c in cases) {
         if(c.script_on) {
             skipped++;
